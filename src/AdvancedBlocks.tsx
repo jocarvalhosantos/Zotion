@@ -83,7 +83,8 @@ function escapeHtml(value: string): string {
 }
 
 function highlightCode(text: string, language: string | undefined): string {
-  const id = language && hljs.getLanguage(language) ? language : "plaintext";
+  const id = language && hljs.getLanguage(language) ? language : null;
+  if (!id) return escapeHtml(text);
   try {
     return hljs.highlight(text, { language: id, ignoreIllegals: true }).value;
   } catch {
