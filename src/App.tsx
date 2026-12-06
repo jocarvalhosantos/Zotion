@@ -133,6 +133,31 @@ function App() {
     return () => { cancelled = true; };
   }, [loadError]);
 
+  const syncChannelRef = useRef<BroadcastChannel | null>(null);
+
+  // Multi-abas (#1a): quem salva posta uma mensagem; as outras abas recarregam
+  // do IndexedDB (last-write-wins por biblioteca — ver docs/re-sync-notion.md).
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel("zotion-library-sync-v1");
+    syncChannelRef.current = channel;
+    channel.onmessage = (event) => {
+      const data = event.data as { tipo?: string } | null;
+      if (!data || data.tipo !== "library-updated") return;
+      void readLibraryJson().then((json) => {
+        if (!json) return;
+        setLibrary(parseWorkspaceLibrary(json));
+        setLoadError("");
+        setToast("Dados atualizados a partir de outra aba.");
+      }).catch(() => {});
+    };
+    return () => { channel.close(); syncChannelRef.current = null; };
+  }, []);
+
+  const announceLibrarySave = () => {
+    try { syncChannelRef.current?.postMessage({ tipo: "library-updated", ts: Date.now() }); } catch { /* Abas antigas sem BroadcastChannel: sem sync. */ }
+  };
+
   useEffect(() => {
     if (loadError || !hydrated) return;
     const timer = window.setTimeout(() => {
@@ -142,6 +167,7 @@ function App() {
           await writeLibraryJson(json);
           setPersistedLibrary(library);
           setSaveFailed(false);
+          announceLibrarySave();
         } catch {
           setSaveFailed(true);
         }
@@ -160,7 +186,7 @@ function App() {
       if (loadError || !hydratedRef.current) return;
       const json = JSON.stringify(libraryRef.current);
       try { window.localStorage.setItem(LIBRARY_STORAGE_KEY, json); } catch { /* Cache melhor esforço. */ }
-      void writeLibraryJson(json).catch(() => {});
+      void writeLibraryJson(json).then(announceLibrarySave).catch(() => {});
     };
     window.addEventListener("pagehide", flush);
     return () => window.removeEventListener("pagehide", flush);
@@ -332,7 +358,7 @@ function App() {
     for (const property of currentPage.databaseProperties ?? []) {
       const value = row.properties?.[property.id];
       if (value === null || value === undefined || value === "" || (Array.isArray(value) && !value.length)) continue;
-      lineData.push([property.name, Array.isArray(value) ? value.join(", ") : String(value)]);
+      lineData.push([property.name, Array.isArray(value) ? value.join(", ") : typeof value === "boolean" ? (value ? "Sim" : "Não") : String(value)]);
     }
     newPage.blocks = [
       { id: makeId("block"), type: "heading3", text: "Dados da linha" },

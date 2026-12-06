@@ -111,15 +111,17 @@ function GanttBar({ rowId, title, left, width, statusClass, dependencyMode, isDe
   };
   return (
     <div
+      ref={move.setNodeRef}
       className={`gantt-bar ${statusClass} ${dependencyMode ? "gantt-bar-dep-mode" : ""} ${isDependencySource ? "gantt-bar-dep-source" : ""}`}
       style={style}
+      {...move.attributes}
       {...stopThen(move.listeners)}
       onClick={(event) => { event.stopPropagation(); onBarClick(); }}
       title={dependencyMode ? (isDependencySource ? "Dependência criada a partir daqui — clique na barra dependente" : "Dependência: clique para escolher o item que termina antes") : `${title} — arraste para mover, extremidades para mudar a duração`}
     >
       <span className="gantt-bar-label">{title}</span>
-      <span className="gantt-handle gantt-handle-start" {...stopThen(startHandle.listeners)} aria-label="Arrastar para mudar o início" />
-      <span className="gantt-handle gantt-handle-end" {...stopThen(endHandle.listeners)} aria-label="Arrastar para mudar o prazo" />
+      <span ref={startHandle.setActivatorNodeRef} className="gantt-handle gantt-handle-start" {...stopThen(startHandle.listeners)} aria-label="Arrastar para mudar o início" />
+      <span ref={endHandle.setActivatorNodeRef} className="gantt-handle gantt-handle-end" {...stopThen(endHandle.listeners)} aria-label="Arrastar para mudar o prazo" />
     </div>
   );
 }
@@ -1067,13 +1069,18 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
       let numeric = 0;
       let sum = 0;
       for (const row of visibleRows) {
-        const raw = getRowValue(row, property);
-        if (isEmptyValue(raw)) continue;
-        count += 1;
-        if (property.type === "Number" && typeof raw === "number") { sum += raw; numeric += 1; }
-        else if (property.type === "Rollup" || property.type === "Formula") {
-          const parsed = parseLocaleNumber(rowPropertyDisplayText(row, property, properties, allPages));
+        if (property.type === "Rollup" || property.type === "Formula") {
+          // Valor calculado (não persistido na linha): conta a partir do texto exibido.
+          const text = rowPropertyDisplayText(row, property, properties, allPages);
+          if (!text || text === "—") continue;
+          count += 1;
+          const parsed = parseLocaleNumber(text);
           if (Number.isFinite(parsed)) { sum += parsed; numeric += 1; }
+        } else {
+          const raw = getRowValue(row, property);
+          if (isEmptyValue(raw)) continue;
+          count += 1;
+          if (property.type === "Number" && typeof raw === "number") { sum += raw; numeric += 1; }
         }
       }
       if (count === 0) continue;
