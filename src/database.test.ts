@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+import {
+  evaluateFormula,
+  evaluateRollup,
+  getRowValue,
+  isEmptyValue,
+  parseLocaleNumber,
+  propertyDisplayText,
+  resolvePropertyByName,
+} from "./database";
+import type { DatabaseProperty, DatabaseRow, Page } from "./model";
+
+const time = "2026-01-01T00:00:00.000Z";
+const makeRow = (overrides: Partial<DatabaseRow> = {}): DatabaseRow => ({
+  id: "r0",
+  title: "Linha",
+  status: "Not started",
+  priority: "Medium",
+  dueDate: "",
+  assignee: "",
+  category: "",
+  ...overrides,
+});
+const makePage = (id: string, overrides: Partial<Page> = {}): Page => ({
+  id,
+  title: "Base",
+  icon: "📊",
+  parentId: null,
+  kind: "database",
+  blocks: [],
+  createdAt: time,
+  updatedAt: time,
+  ...overrides,
+});
+
+const target = makePage("db2", {
+  rows: [
+    makeRow({ id: "r1", title: "A", dueDate: "2026-02-01", properties: { qty: 3 } }),
+    makeRow({ id: "r2", title: "B", properties: { qty: 5 } }),
+  ],
+  databaseProperties: [{ id: "qty", name: "Qtd", type: "Number" }],
+});
+const properties: DatabaseProperty[] = [
+  { id: "qty", name: "Qtd", type: "Number" },
+  { id: "rel", name: "Relação", type: "Relation", relationDatabaseId: "db2" },
+  { id: "roll", name: "Soma", type: "Rollup", rollupRelationPropertyId: "rel", rollupTargetPropertyId: "qty", rollupFunction: "Sum" },
+  { id: "rollCount", name: "Contagem", type: "Rollup", rollupRelationPropertyId: "rel", rollupTargetPropertyId: "dueDate", rollupFunction: "Count values" },
+];
+const linkedRow = makeRow({ properties: { rel: ["r1", "r2"] } });
+const rollup = (id: string) => properties.find((property) => property.id === id)!;
+
+describe("getRowValue", () => {
+  it("resolve as propriedades embutidas e os campos automáticos", () => {
+    const row = makeRow({ title: "T", dueDate: "2026-03-01", createdAt: "2026-01-05T10:00:00.000Z", updatedAt: "2026-01-06T10:00:00.000Z", properties: { custom: "x" } });
+    expect(getRowValue(row, { id: "title", name: "Nome", type: "Text" })).toBe("T");
+    expect(getRowValue(row, { id: "dueDate", name: "Prazo", type: "Date" })).toBe("2026-03-01");
+    expect(getRowValue(row, { id: "startDate", name: "Início", type: "Date" })).toBeNull();
+    expect(getRowValue(row, { id: "criado", name: "Criado em", type: "Created" })).toBe("2026-01-05T10:00:00.000Z");
+    expect(getRowValue(row, { id: "editado", name: "Última edição em", type: "LastEdited" })).toBe("2026-01-06T10:00:00.000Z");
+    expect(getRowValue(row, { id: "custom", name: "Personalizada", type: "Text" })).toBe("x");
+  });
+});
+
+describe("evaluateRollup", () => {
+  it("soma os valores das linhas vinculadas", () => {
+    expect(evaluateRollup(linkedRow, rollup("roll"), properties, [target])).toBe("8");
+  });
+
+  it("conta apenas valores preenchidos e trata ausência de vínculo", () => {
+    expect(evaluateRollup(linkedRow, rollup("rollCount"), properties, [target])).toBe("1");
+    expect(evaluateRollup(makeRow({}), rollup("roll"), properties, [target])).toBe("0");
+    expect(evaluateRollup(linkedRow, rollup("roll"), properties, [])).toBe("");
+  });
+});
+
+describe("evaluateFormula (nível base)", () => {
+  it("resolve propriedades, rollups e fórmulas encadeadas", () => {
+    const doubled: DatabaseProperty = { id: "doubled", name: "Dobro", type: "Formula", formulaExpression: 'prop("Soma") * 2' };
+    const all = [...properties, doubled];
+    expect(evaluateFormula(linkedRow, doubled, all, [target])).toEqual({ value: 16 });
+  });
+
+  it("detecta dependência circular", () => {
+    const a: DatabaseProperty = { id: "a", name: "A", type: "Formula", formulaExpression: 'prop("B")' };
+    const b: DatabaseProperty = { id: "b", name: "B", type: "Formula", formulaExpression: 'prop("A")' };
+    const result = evaluateFormula(makeRow(), a, [a, b], []);
+    expect("error" in result ? result.error : "sem erro").toContain("circular");
+  });
+
+  it("relata propriedade inexistente com o nome digitado", () => {
+    const formula: DatabaseProperty = { id: "f", name: "F", type: "Formula", formulaExpression: 'prop("Inventado")' };
+    const result = evaluateFormula(makeRow(), formula, [formula], []);
+    expect("error" in result ? result.error : "sem erro").toContain("Inventado");
+  });
+});
+
+describe("propertyDisplayText", () => {
+  it("mostra o título das linhas relacionadas", () => {
+    expect(propertyDisplayText(linkedRow, rollup("rel"), properties, [target])).toBe("A, B");
+  });
+
+  it("mostra os campos automáticos formatados e sem data", () => {
+    const row = makeRow({ createdAt: time, updatedAt: time, properties: { rel: ["r1"] } });
+    const created = propertyDisplayText(row, { id: "criado", name: "Criado em", type: "Created" }, properties, [target]);
+    const edited = propertyDisplayText(row, { id: "editado", name: "Última edição em", type: "LastEdited" }, properties, [target]);
+    expect(created).not.toBe("—");
+    expect(edited).not.toBe("—");
+    expect(propertyDisplayText(makeRow(), { id: "criado", name: "Criado em", type: "Created" }, properties, [])).toBe("—");
+  });
+});
+
+describe("utilidades", () => {
+  it("parseLocaleNumber entende o formato pt-BR", () => {
+    expect(parseLocaleNumber("1.234,56")).toBeCloseTo(1234.56);
+    expect(parseLocaleNumber("12,5")).toBeCloseTo(12.5);
+    expect(parseLocaleNumber("1.234")).toBe(1234);
+    expect(parseLocaleNumber("75%")).toBe(75);
+    expect(Number.isNaN(parseLocaleNumber(""))).toBe(true);
+  });
+
+  it("resolvePropertyByName ignora maiúsculas e espaços", () => {
+    expect(resolvePropertyByName(properties, "  Soma ")?.id).toBe("roll");
+    expect(resolvePropertyByName(properties, "inexistente")).toBeUndefined();
+  });
+
+  it("isEmptyValue considera vazio nulo, texto vazio e lista vazia", () => {
+    expect(isEmptyValue(null)).toBe(true);
+    expect(isEmptyValue("")).toBe(true);
+    expect(isEmptyValue([])).toBe(true);
+    expect(isEmptyValue(0)).toBe(false);
+    expect(isEmptyValue(false)).toBe(false);
+  });
+});

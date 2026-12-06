@@ -108,7 +108,8 @@ class Parser {
     let left = this.parseUnary(depth + 1);
     while (true) {
       const token = this.peek();
-      const operator = token.kind === "identifier" ? token.value.toLocaleLowerCase("en-US") : token.value;
+      const operator = token.kind === "symbol" ? token.value : token.kind === "identifier" ? token.value.toLocaleLowerCase("en-US") : null;
+      if (operator === null) break;
       const precedence = this.precedence(operator);
       if (precedence < minPrecedence) break;
       this.take();
@@ -130,8 +131,8 @@ class Parser {
 
   private parseUnary(depth: number): Expression {
     const token = this.peek();
-    const operator = token.kind === "identifier" ? token.value.toLocaleLowerCase("en-US") : token.value;
-    if (["!", "+", "-", "not"].includes(operator)) {
+    const operator = token.kind === "symbol" ? token.value : token.kind === "identifier" ? token.value.toLocaleLowerCase("en-US") : null;
+    if (operator !== null && ["!", "+", "-", "not"].includes(operator)) {
       this.take();
       return { kind: "unary", operator, value: this.parseUnary(depth + 1) };
     }
@@ -317,12 +318,12 @@ function evaluateCall(name: string, values: FormulaValue[]): FormulaValue {
     else throw new Error("Unidade de data não suportada.");
     return date.toISOString();
   }
-  if (key === "parseDate") {
+  if (key === "parsedate") {
     const date = new Date(asString(values[0] ?? null));
     if (Number.isNaN(date.getTime())) throw new Error("A data não está no formato esperado.");
     return date.toISOString();
   }
-  if (key === "dateBetween") {
+  if (key === "datebetween") {
     if (values.length !== 3) throw new Error("dateBetween precisa de duas datas e uma unidade.");
     return dateBetween(values[0], values[1], values[2]);
   }
@@ -336,7 +337,7 @@ function evaluateCall(name: string, values: FormulaValue[]): FormulaValue {
     if (Number.isNaN(date.getTime())) throw new Error("fromTimestamp precisa de um timestamp válido.");
     return date.toISOString();
   }
-  if (key === "formatDate") {
+  if (key === "formatdate") {
     if (values.length !== 2) throw new Error("formatDate precisa de uma data e um formato.");
     const date = new Date(asString(values[0], "data"));
     if (Number.isNaN(date.getTime())) throw new Error("formatDate precisa de uma data válida.");
