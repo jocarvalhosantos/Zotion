@@ -1,5 +1,5 @@
 import { formatFormulaValue } from "./formulas";
-import { BUILTIN_DATABASE_PROPERTIES, evaluateFormula, evaluateRollup, getRowValue, propertyValueText } from "./database";
+import { BUILTIN_DATABASE_PROPERTIES, evaluateFormula, evaluateRollup, formatDateTime, getRowValue, propertyValueText } from "./database";
 import type { ContentBlock, DatabaseProperty, DatabaseRow, Page } from "./model";
 
 function inline(value: string): string {
@@ -70,7 +70,10 @@ function databaseMarkdown(page: Page, allPages: Page[]): string {
     if (property.type === "Rollup") return evaluateRollup(row, property, properties, allPages) || "(cálculo na base vinculada)";
     if (property.id === "status") return ({ "Not started": "Não iniciada", "In progress": "Em andamento", Done: "Concluída" })[row.status];
     if (property.id === "priority") return ({ Low: "Baixa", Medium: "Média", High: "Alta" })[row.priority];
-    if (property.type === "Created" || property.type === "LastEdited") return propertyValueText(getRowValue(row, property), "Date");
+    if (property.type === "Created" || property.type === "LastEdited") {
+      const automatic = getRowValue(row, property);
+      return formatDateTime(typeof automatic === "string" ? automatic : undefined);
+    }
     return propertyValueText(getRowValue(row, property), property.type);
   };
   const rows = (page.rows ?? []).map((row) => `| ${properties.map((property) => tableCell(displayValue(row, property))).join(" | ")} |`);
