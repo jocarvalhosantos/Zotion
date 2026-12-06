@@ -4,6 +4,7 @@ import {
   evaluateRollup,
   getRowValue,
   isEmptyValue,
+  normalizeStatus,
   parseLocaleNumber,
   propertyDisplayText,
   resolvePropertyByName,
@@ -129,5 +130,22 @@ describe("utilidades", () => {
     expect(isEmptyValue([])).toBe(true);
     expect(isEmptyValue(0)).toBe(false);
     expect(isEmptyValue(false)).toBe(false);
+  });
+});
+
+describe("normalizeStatus", () => {
+  it("mantém os status conhecidos", () => {
+    expect(normalizeStatus("Not started")).toBe("Not started");
+    expect(normalizeStatus("In progress")).toBe("In progress");
+    expect(normalizeStatus("Done")).toBe("Done");
+  });
+
+  it("rejeita valores estranhos (regressão: MouseEvent usado como status no estado vazio)", () => {
+    expect(normalizeStatus({ type: "click", target: {}, preventDefault() {} })).toBe("Not started");
+    expect(normalizeStatus(undefined)).toBe("Not started");
+    expect(normalizeStatus(null)).toBe("Not started");
+    expect(normalizeStatus("")).toBe("Not started");
+    expect(normalizeStatus("Status desconhecido")).toBe("Not started");
+    expect(normalizeStatus(42)).toBe("Not started");
   });
 });

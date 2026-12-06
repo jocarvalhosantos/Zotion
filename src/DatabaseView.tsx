@@ -31,6 +31,7 @@ import {
   getRowValue,
   isEmptyValue,
   isNumericProperty,
+  normalizeStatus,
   parseLocaleNumber,
   propertyDisplayText as rowPropertyDisplayText,
   propertyValueText,
@@ -705,11 +706,12 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
   };
 
   const addRow = (status: TaskStatus = "Not started") => {
+    const safeStatus = normalizeStatus(status);
     const now = new Date().toISOString();
     const newRow: DatabaseRow = {
       id: makeId("row"),
       title: "Nova tarefa",
-      status,
+      status: safeStatus,
       priority: "Medium",
       startDate: "",
       dueDate: "",
@@ -850,7 +852,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
       }
       if (values.length === 0) values = [""];
       for (const value of values) {
-        const label = value.trim() || "Sem valor";
+        const label = (typeof value === "string" ? value : value === null ? "" : String(value)).trim() || "Sem valor";
         counts.set(label, (counts.get(label) ?? 0) + 1);
       }
     }
@@ -1051,7 +1053,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
                   : visibleRows.map(renderTableRow)}
               </tbody>
             </table>
-            {visibleRows.length === 0 && <EmptyRows query={query} onAdd={addRow} />}
+            {visibleRows.length === 0 && <EmptyRows query={query} onAdd={() => addRow()} />}
             <button className="add-row-inline" type="button" onClick={() => addRow()}><Plus size={14} /> Nova página</button>
           </div>
         )}
@@ -1066,7 +1068,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
               {properties.length > 0 && <span className="database-list-properties">{properties.map((property) => <span key={property.id} title={property.name}>{propertyDisplayText(row, property)}</span>)}</span>}
               <button type="button" className="row-delete" aria-label={`Excluir ${row.title}`} onClick={() => removeRow(row.id)}><Trash2 size={14} /></button>
             </div>)}
-            {visibleRows.length === 0 && <EmptyRows query={query} onAdd={addRow} />}
+            {visibleRows.length === 0 && <EmptyRows query={query} onAdd={() => addRow()} />}
             <button className="add-row-inline" type="button" onClick={() => addRow()}><Plus size={14} /> Nova página</button>
           </div>
         )}
@@ -1087,7 +1089,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
                 <button type="button" className="gallery-delete" onClick={() => removeRow(row.id)}><Trash2 size={13} /> Excluir página</button>
               </div>
             </article>)}
-            {visibleRows.length === 0 && <EmptyRows query={query} onAdd={addRow} />}
+            {visibleRows.length === 0 && <EmptyRows query={query} onAdd={() => addRow()} />}
             <button className="gallery-add-card" type="button" onClick={() => addRow()}><Plus size={16} /> Nova página</button>
           </div>
         )}
@@ -1125,7 +1127,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
                 <button className={chartStyle === "Donut" ? "selected" : ""} type="button" onClick={() => setChartStyle("Donut")}>Rosca</button>
               </div>
             </div>
-            {chartData.length === 0 ? <EmptyRows query={query} onAdd={addRow} /> : chartStyle === "Bar" ? (
+            {chartData.length === 0 ? <EmptyRows query={query} onAdd={() => addRow()} /> : chartStyle === "Bar" ? (
               <div className="database-bar-chart" role="img" aria-label={`Gráfico de barras agrupado por ${chartGroupOptions.find((option) => option.id === selectedChartGroupBy)?.name ?? "propriedade"}`}>
                 {chartData.map((item, index) => <div className="database-bar-chart-row" key={item.label}>
                   <span className="database-bar-chart-label" title={item.label}>{item.label}</span>

@@ -1,6 +1,7 @@
 import { evaluateFormula as evaluateFormulaExpression, formatFormulaValue } from "./formulas";
 import type { FormulaEvaluation, FormulaValue } from "./formulas";
-import type { DatabaseProperty, DatabasePropertyType, DatabasePropertyValue, DatabaseRow, Page, RollupFunction } from "./model";
+import { STATUS_OPTIONS } from "./model";
+import type { DatabaseProperty, DatabasePropertyType, DatabasePropertyValue, DatabaseRow, Page, RollupFunction, TaskStatus } from "./model";
 
 /** Propriedades fixas de toda base de dados. As demais vivem em `Page.databaseProperties`. */
 export const BUILTIN_DATABASE_PROPERTIES: DatabaseProperty[] = [
@@ -14,6 +15,11 @@ export const BUILTIN_DATABASE_PROPERTIES: DatabaseProperty[] = [
 ];
 
 export const ROLLUP_NUMERIC_FUNCTIONS: RollupFunction[] = ["Count all", "Count values", "Count unique values", "Count empty", "Count not empty", "Percent empty", "Percent not empty", "Sum", "Average", "Median", "Min", "Max", "Range"];
+
+/** Defensivo: só aceita um dos status conhecidos, qualquer outra coisa vira "Not started". */
+export function normalizeStatus(value: unknown): TaskStatus {
+  return typeof value === "string" && (STATUS_OPTIONS as readonly string[]).includes(value) ? (value as TaskStatus) : "Not started";
+}
 
 export function formatDate(value: string): string {
   if (!value) return "Sem data";
