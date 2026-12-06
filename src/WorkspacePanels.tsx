@@ -60,7 +60,7 @@ export function WorkspaceSettingsDialog({ library, workspace, onUpdate, onUpdate
           <h3>Seu perfil local</h3><label>Nome de exibição<input value={library.profileName} onChange={(event) => onUpdateProfile(event.target.value)} maxLength={80} /></label>
           <h3>Workspace</h3><div className="workspace-icon-name"><label>Ícone<input value={workspace.icon} onChange={(event) => onUpdate({ icon: event.target.value })} maxLength={8} /></label><label>Nome<input value={workspace.workspaceName} onChange={(event) => onUpdate({ workspaceName: event.target.value })} maxLength={80} /></label></div>
           <label>Descrição<textarea rows={3} value={workspace.description} onChange={(event) => onUpdate({ description: event.target.value })} placeholder="Para que este espaço é usado?" /></label>
-          <label>Aparência<select value={workspace.theme} onChange={(event) => onUpdate({ theme: event.target.value as "light" | "dark" })}><option value="light">Clara</option><option value="dark">Escura</option></select></label>
+          <label>Aparência<select value={workspace.theme} onChange={(event) => onUpdate({ theme: event.target.value as "light" | "dark" | "system" })}><option value="light">Clara</option><option value="dark">Escura</option><option value="system">Sistema (segue o tema do dispositivo)</option></select></label>
           <p className="workspace-helper">As alterações são salvas automaticamente. Perfil e comentários são locais, sem convites ou compartilhamento com outras pessoas.</p>
         </>}
         {tab === "workspaces" && <>

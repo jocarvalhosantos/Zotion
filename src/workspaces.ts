@@ -44,7 +44,7 @@ export const COVER_STYLES = [
   { id: "ink", name: "Tinta", background: "linear-gradient(125deg,#282d34,#555a62 48%,#a6a4a0)" },
 ];
 
-const BLOCK_TYPES = new Set(["paragraph", "heading1", "heading2", "heading3", "bulleted", "numbered", "todo", "quote", "callout", "code", "divider", "meeting", "toggle", "image", "bookmark", "pageLink"]);
+const BLOCK_TYPES = new Set(["paragraph", "heading1", "heading2", "heading3", "bulleted", "numbered", "todo", "quote", "callout", "code", "divider", "meeting", "toggle", "image", "bookmark", "pageLink", "toc"]);
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const asString = (value: unknown, fallback = "") => typeof value === "string" ? value : fallback;
 const now = () => new Date().toISOString();
@@ -117,7 +117,7 @@ export function normalizeWorkspace(value: unknown, fallbackId = "workspace-legac
     activePageId: pages.some((page) => page.id === raw.activePageId) ? raw.activePageId! : pages[0]?.id ?? "",
     favorites: (Array.isArray(raw.favorites) ? raw.favorites : []).filter((id) => seenIds.has(id)),
     recentPageIds: (Array.isArray(raw.recentPageIds) ? raw.recentPageIds : []).filter((id) => seenIds.has(id)).slice(0, 20),
-    theme: raw.theme === "dark" ? "dark" : "light",
+    theme: raw.theme === "dark" || raw.theme === "system" ? raw.theme : "light",
     teamspaces,
     templates: (Array.isArray(raw.templates) ? raw.templates : []).filter((template) => template && typeof template.name === "string" && template.page && Array.isArray(template.page.blocks)),
   };

@@ -14,7 +14,8 @@ export type BlockType =
   | "image"
   | "bookmark"
   | "pageLink"
-  | "divider";
+  | "divider"
+  | "toc";
 
 export interface MeetingActionItem {
   id: string;
@@ -35,6 +36,10 @@ export interface ContentBlock {
   id: string;
   type: BlockType;
   text: string;
+  /** HTML da formatação inline (negrito, itálico, código, link) quando o bloco tem rich text. */
+  rich?: string;
+  /** Emoji do marcador de um bloco de destaque (callout). */
+  calloutIcon?: string;
   checked?: boolean;
   groupId?: string;
   meeting?: MeetingNotesData;
@@ -63,7 +68,9 @@ export type DatabasePropertyType =
   | "Person"
   | "Relation"
   | "Rollup"
-  | "Formula";
+  | "Formula"
+  | "Created"
+  | "LastEdited";
 
 export type RollupFunction =
   | "Show original"
@@ -165,6 +172,14 @@ export interface DatabaseRow {
   assignee: string;
   category: string;
   properties?: Record<string, DatabasePropertyValue>;
+  /** Linha criada em (preenchida automaticamente). */
+  createdAt?: string;
+  /** Última edição da linha (preenchida automaticamente a cada alteração). */
+  updatedAt?: string;
+  /** Página da linha: ícone, descrição em blocos e comentários. */
+  icon?: string;
+  blocks?: ContentBlock[];
+  comments?: PageComment[];
 }
 
 export interface PageComment {
@@ -210,7 +225,7 @@ export interface WorkspaceData {
   pages: Page[];
   activePageId: string;
   favorites: string[];
-  theme: "light" | "dark";
+  theme: "light" | "dark" | "system";
 }
 
 export const STATUS_OPTIONS: TaskStatus[] = ["Not started", "In progress", "Done"];

@@ -172,8 +172,33 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .block-callout .block-content-wrap { align-items: flex-start; margin: 4px 0; padding: 13px 14px; border: 1px solid #f0e8d7; border-radius: 7px; background: #fbf8f0; }
 .theme-dark .block-callout .block-content-wrap { border-color: #5b4e37; background: #353127; }
 .callout-marker { flex: 0 0 17px; color: #ba8b33; font-size: 15px; line-height: 1.6; }
+.callout-marker-wrap { position: relative; display: flex; }
+.callout-icon-button { flex: 0 0 17px; padding: 0; border: 0; background: none; cursor: pointer; font-size: 15px; line-height: 1.6; }
+.callout-icon-button:hover { transform: scale(1.15); }
+.callout-icon-picker { position: absolute; top: 21px; left: -2px; z-index: 30; display: grid; grid-template-columns: repeat(6, 26px); gap: 2px; padding: 6px; }
+.callout-icon-picker button { display: grid; width: 26px; height: 26px; place-items: center; padding: 0; border: 0; border-radius: 5px; background: none; font-size: 15px; cursor: pointer; }
+.callout-icon-picker button:hover { background: var(--hover); }
+.callout-icon-picker button[aria-selected="true"] { background: var(--accent-soft); outline: 1px solid var(--accent); }
 .block-callout .block-input { color: #554a36; font-size: 13px; }
 .theme-dark .block-callout .block-input { color: #e4d6ba; }
+/* Rich text (contenteditable) inline formatting */
+.block-editable { white-space: pre-wrap; overflow-wrap: break-word; cursor: text; }
+.block-editable:empty::before { content: attr(data-placeholder); color: #b2b2ae; pointer-events: none; }
+.block-editable b, .block-editable strong { font-weight: 650; }
+.block-editable i, .block-editable em { font-style: italic; }
+.block-editable code { padding: 1px 4px; border-radius: 4px; background: color-mix(in srgb, var(--surface-soft) 92%, var(--text) 8%); font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; font-size: .92em; }
+.block-editable a { color: #4d7fb5; text-decoration: underline; }
+.theme-dark .block-editable a { color: #8ab4e8; }
+/* Sumário (TOC) como bloco */
+.block-toc { flex: 1; min-width: 0; margin: 3px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; background: color-mix(in srgb, var(--surface-soft) 55%, transparent); }
+.block-toc-title { display: block; margin-bottom: 5px; color: var(--muted); font-size: 10px; letter-spacing: .08em; }
+.block-toc-empty { margin: 0; color: var(--faint); font-size: 12px; }
+.block-toc-item { display: block; width: 100%; margin: 1px 0; padding: 2px 6px 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--text-soft); cursor: pointer; text-align: left; font-size: 13px; line-height: 1.5; }
+.block-toc-item:hover { background: var(--hover); color: var(--text); }
+/* Toolbar de formatação da seleção */
+.format-toolbar { position: fixed; z-index: 60; display: flex; gap: 2px; padding: 3px; transform: translate(-50%, calc(-100% - 6px)); border: 1px solid var(--border); border-radius: 7px; background: var(--surface); box-shadow: var(--shadow); }
+.format-toolbar button { display: grid; width: 26px; height: 26px; place-items: center; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--text-soft); cursor: pointer; }
+.format-toolbar button:hover { background: var(--hover); color: var(--text); }
 .block-code .block-content-wrap { margin: 3px 0; padding: 11px 13px; border-radius: 6px; background: var(--surface-soft); }
 .block-code .block-input { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; font-size: 12px; }
 .divider-block { display: flex; flex: 1; min-height: 30px; align-items: center; padding: 0 2px; }

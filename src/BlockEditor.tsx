@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
-import type { ClipboardEvent, CSSProperties, MouseEvent as ReactMouseEvent } from "react";
-import { ArrowDown, ArrowUp, Copy, GripVertical, Plus, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ClipboardEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
+import { ArrowDown, ArrowUp, Bold, Code, Copy, GripVertical, Italic, Link2, Plus, Trash2, Unlink, X } from "lucide-react";
 import { makeId } from "./model";
 import type { ContentBlock, BlockType, Page } from "./model";
 import { createEmptyMeetingData } from "./model";
 import { MeetingNotesBlock } from "./MeetingNotesBlock";
 import { deleteMeetingAudioForBlock, listMeetingAudioSegments } from "./meetingAudioStore";
 import { BlockColorMenu, BookmarkBlock, ImageBlock, PageLinkBlock, ToggleBlock } from "./EditorExtensions";
+import { loadRichCopy, saveRichCopy } from "./richClipboardStore";
 
 interface BlockEditorProps {
   blocks: ContentBlock[];
@@ -39,10 +40,13 @@ const COMMANDS: BlockCommand[] = [
   { label: "Favorito da web", shortcut: "bookmark", description: "Guarde um endereço da web em um cartão.", type: "bookmark" },
   { label: "Link para página", shortcut: "link", description: "Vincule e abra outra página deste workspace.", type: "pageLink" },
   { label: "Divisor", shortcut: "divider", description: "Separe seções com uma linha.", type: "divider" },
+  { label: "Sumário", shortcut: "toc", description: "Lista os títulos da página para navegar entre seções.", type: "toc" },
 ];
 
 const richBlockClipboard = new Map<string, ContentBlock[]>();
 const BLOCK_COLOR_IDS = new Set(["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"]);
+const RICH_TEXT_TYPES = new Set<BlockType>(["paragraph", "heading1", "heading2", "heading3", "bulleted", "numbered", "todo", "quote", "callout"]);
+const CALLOUT_ICONS = ["💡", "⚠️", "❗", "ℹ️", "✅", "❌", "📌", "🚨", "🎯", "⭐", "🔥", "🧠", "📝", "📊", "📅", "🔒", "🚧", "🏆", "🎉", "🌱", "🧪", "💬", "➕", "🔖"];
 
 function isBlockColor(value: string | undefined): boolean {
   return Boolean(value && BLOCK_COLOR_IDS.has(value));
@@ -59,6 +63,133 @@ function escapeHtml(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
+function isRichTextBlock(block: ContentBlock): boolean {
+  return RICH_TEXT_TYPES.has(block.type);
+}
+
+function initialRichHtml(block: ContentBlock): string {
+  return block.rich ?? escapeHtml(block.text);
+}
+
+/** Text offset of the selection boundary inside a rich-text block (<br> counts as one character, like innerText). */
+function selectionOffset(root: HTMLElement, useStart: boolean): number {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0) return root.innerText.length;
+  const range = selection.getRangeAt(0);
+  const boundaryNode = useStart ? range.startContainer : range.endContainer;
+  const boundaryOffset = useStart ? range.startOffset : range.endOffset;
+  if (!root.contains(boundaryNode)) return root.innerText.length;
+  const preRange = range.cloneRange();
+  preRange.selectNodeContents(root);
+  preRange.setEnd(boundaryNode, boundaryOffset);
+  const container = document.createElement("div");
+  container.appendChild(preRange.cloneContents());
+  container.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+  return (container.textContent ?? "").length;
+}
+
+function caretOffset(root: HTMLElement): number {
+  return selectionOffset(root, false);
+}
+
+function placeCaretAtOffset(root: HTMLElement, offset: number): void {
+  const selection = window.getSelection();
+  if (!selection) return;
+  const range = document.createRange();
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let remaining = offset;
+  let node: Node | null = walker.nextNode();
+  let placed = false;
+  while (node) {
+    const length = (node as Text).length;
+    if (remaining <= length) {
+      range.setStart(node, Math.max(0, remaining));
+      placed = true;
+      break;
+    }
+    remaining -= length;
+    node = walker.nextNode();
+  }
+  if (!placed) {
+    range.selectNodeContents(root);
+    range.collapse(false);
+  } else {
+    range.collapse(true);
+  }
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+function toggleInlineCode(): void {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+  const range = selection.getRangeAt(0);
+  const anchor = range.commonAncestorContainer;
+  const inCode = (anchor instanceof HTMLElement ? anchor : anchor.parentElement)?.closest("code");
+  if (inCode) {
+    const parent = inCode.parentNode;
+    if (parent) {
+      while (inCode.firstChild) parent.insertBefore(inCode.firstChild, inCode);
+      parent.removeChild(inCode);
+    }
+    return;
+  }
+  try {
+    const code = document.createElement("code");
+    range.surroundContents(code);
+  } catch {
+    const code = document.createElement("code");
+    code.appendChild(range.extractContents());
+    range.insertNode(code);
+  }
+}
+
+interface RichTextEditableProps {
+  block: ContentBlock;
+  ariaLabel: string;
+  ariaControls?: string;
+  ariaActiveDescendant?: string;
+  placeholder?: string;
+  onInput: (element: HTMLElement) => void;
+  onKeyDown: (event: ReactKeyboardEvent<HTMLElement>, element: HTMLElement) => void;
+  onPaste: (event: ClipboardEvent<HTMLElement>) => void;
+  onCopy: (event: ClipboardEvent<HTMLElement>) => void;
+  onCut: (event: ClipboardEvent<HTMLElement>) => void;
+  onFocus: () => void;
+}
+
+/** Uncontrolled contenteditable that mirrors Notion-like plain text plus inline formatting. */
+function RichTextEditable({ block, ariaLabel, ariaControls, ariaActiveDescendant, placeholder, onInput, onKeyDown, onPaste, onCopy, onCut, onFocus }: RichTextEditableProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const initialHtml = initialRichHtml(block);
+
+  useEffect(() => {
+    const element = ref.current;
+    if (element && element.innerHTML !== initialHtml) element.innerHTML = initialHtml;
+  });
+
+  return <div
+    ref={ref}
+    className="block-input block-editable"
+    data-block-id={block.id}
+    data-placeholder={placeholder}
+    contentEditable
+    suppressContentEditableWarning
+    role="textbox"
+    aria-multiline="true"
+    aria-label={ariaLabel}
+    aria-controls={ariaControls}
+    aria-activedescendant={ariaActiveDescendant}
+    spellCheck
+    onInput={(event) => onInput(event.currentTarget)}
+    onKeyDown={(event) => onKeyDown(event, event.currentTarget)}
+    onPaste={onPaste}
+    onCopy={onCopy}
+    onCut={onCut}
+    onFocus={onFocus}
+  />;
+}
+
 function normalizeCommandSearch(value: string): string {
   return value.toLocaleLowerCase("pt-BR").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 }
@@ -67,8 +198,10 @@ function markdownShortcutType(text: string): BlockType | undefined {
   if (text === "### ") return "heading3";
   if (text === "## ") return "heading2";
   if (text === "# ") return "heading1";
+  if (text === "-") return "bulleted";
   if (["- ", "* ", "+ "].includes(text)) return "bulleted";
   if (text === "1. ") return "numbered";
+  if (text === "[ ]") return "todo";
   if (text === "[]" || text === "[] ") return "todo";
   if (text === '" ') return "quote";
   if (text === "> ") return "toggle";
@@ -107,7 +240,31 @@ function blockPlainText(block: ContentBlock): string {
   if (block.type === "toggle") return [block.text, block.details].filter(Boolean).join("\n");
   if (block.type === "image") return block.caption || block.text || "Imagem";
   if (block.type === "bookmark") return [block.text, block.url].filter(Boolean).join("\n");
+  if (block.type === "toc") return "Sumário";
   return block.text;
+}
+
+/** Sumário como bloco: lista os títulos da página usando o mesmo scroll da outline existente. */
+function TocBlock({ blocks }: { blocks: ContentBlock[] }) {
+  const headings = blocks.filter((item) => item.type.startsWith("heading"));
+  return (
+    <div className="block-toc" aria-label="Sumário da página">
+      <strong className="block-toc-title">NESTA PÁGINA</strong>
+      {headings.length === 0
+        ? <p className="block-toc-empty">Adicione títulos (Título 1, 2 ou 3) para gerar o sumário.</p>
+        : <div className="block-toc-list">{headings.map((heading) => (
+          <button
+            key={heading.id}
+            type="button"
+            className="block-toc-item"
+            style={{ paddingLeft: heading.type === "heading3" ? 18 : heading.type === "heading2" ? 9 : 0 }}
+            onClick={() => document.querySelector(`[data-block-id="${CSS.escape(heading.id)}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" })}
+          >
+            {heading.text || "Sem título"}
+          </button>
+        ))}</div>}
+    </div>
+  );
 }
 
 export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockEditorProps) {
@@ -119,12 +276,29 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
   const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
   const [selectionCursorId, setSelectionCursorId] = useState<string | null>(null);
   const [busyMeetingIds, setBusyMeetingIds] = useState<string[]>([]);
+  const [formatToolbar, setFormatToolbar] = useState<{ blockId: string; x: number; y: number } | null>(null);
+  const [calloutIconBlockId, setCalloutIconBlockId] = useState<string | null>(null);
   const selectedBlockSet = new Set(selectedBlockIds);
   const activeSlashQuery = blocks.find((block) => block.id === slashBlockId)?.text;
 
   useEffect(() => {
     if (slashBlockId) document.getElementById(`slash-option-${slashBlockId}-${slashIndex}`)?.scrollIntoView({ block: "nearest" });
   }, [slashBlockId, slashIndex, activeSlashQuery]);
+
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const selection = window.getSelection();
+      if (!selection || selection.isCollapsed || selection.rangeCount === 0) { setFormatToolbar(null); return; }
+      const anchor = selection.anchorNode;
+      const element = (anchor instanceof HTMLElement ? anchor : anchor?.parentElement)?.closest?.(".block-editable") as HTMLElement | null;
+      if (!element?.dataset.blockId) { setFormatToolbar(null); return; }
+      const rect = selection.getRangeAt(0).getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) { setFormatToolbar(null); return; }
+      setFormatToolbar({ blockId: element.dataset.blockId, x: rect.left + rect.width / 2, y: rect.top });
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => document.removeEventListener("selectionchange", onSelectionChange);
+  }, []);
 
   const handleRecorderBusyChange = useCallback((blockId: string, busy: boolean) => {
     setBusyMeetingIds((current) => busy
@@ -203,14 +377,81 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
 
   const focusBlock = (id: string, cursor?: number) => {
     requestAnimationFrame(() => {
-      const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-block-id="${CSS.escape(id)}"]`);
-      input?.focus();
-      if (cursor !== undefined && input && (input instanceof HTMLTextAreaElement || ["text", "search", "url"].includes(input.type))) input.setSelectionRange(cursor, cursor);
+      const element = document.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(id)}"]`);
+      if (!element) return;
+      element.focus();
+      const typed = element as HTMLInputElement;
+      if (typeof typed.setSelectionRange === "function" && cursor !== undefined) {
+        typed.setSelectionRange(cursor, cursor);
+        return;
+      }
+      if (element.classList.contains("block-editable")) placeCaretAtOffset(element, cursor === undefined ? Number.POSITIVE_INFINITY : cursor);
     });
   };
 
+  const commitEditable = (element: HTMLElement) => {
+    const blockId = element.dataset.blockId;
+    const block = blockId ? blocks.find((item) => item.id === blockId) : undefined;
+    if (!blockId || !block) return;
+    updateBlock(blockId, { text: element.innerText, rich: element.innerHTML });
+  };
+
+  const applyLinkCommand = (element: HTMLElement) => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+    const range = selection.getRangeAt(0);
+    const anchor = range.commonAncestorContainer;
+    const inLink = (anchor instanceof HTMLElement ? anchor : anchor.parentElement)?.closest("a");
+    const promptMessage = inLink ? "Endereço do link (deixe em branco para remover):" : "Endereço do link:";
+    const raw = window.prompt(promptMessage, inLink?.getAttribute("href") ?? "");
+    if (raw === null) return;
+    const url = raw.trim();
+    if (!url) {
+      if (inLink) { document.execCommand("unlink"); commitEditable(element); }
+      return;
+    }
+    let validUrl: string | undefined;
+    try {
+      const parsed = new URL(/^https?:\/\//i.test(url) ? url : `https://${url}`);
+      if (["http:", "https:"].includes(parsed.protocol) && !parsed.username && !parsed.password) validUrl = parsed.href;
+    } catch { /* endereço inválido */ }
+    if (!validUrl) { window.alert("Informe um endereço válido que comece com http:// ou https://."); return; }
+    if (inLink) {
+      inLink.setAttribute("href", validUrl);
+      commitEditable(element);
+      return;
+    }
+    try {
+      const link = document.createElement("a");
+      link.href = validUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      range.surroundContents(link);
+    } catch {
+      const link = document.createElement("a");
+      link.href = validUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.appendChild(range.extractContents());
+      range.insertNode(link);
+    }
+    commitEditable(element);
+  };
+
+  const applyRichCommand = (blockId: string, command: "bold" | "italic" | "code" | "link" | "unlink") => {
+    const element = document.querySelector<HTMLElement>(`.block-editable[data-block-id="${CSS.escape(blockId)}"]`);
+    if (!element) return;
+    element.focus();
+    if (command === "link") { applyLinkCommand(element); return; }
+    if (command === "code") { toggleInlineCode(); }
+    else if (command === "bold") { document.execCommand("bold"); }
+    else if (command === "italic") { document.execCommand("italic"); }
+    else if (command === "unlink") { document.execCommand("unlink"); }
+    commitEditable(element);
+  };
+
   const applyCommand = (blockId: string, command: BlockCommand) => {
-    updateBlock(blockId, { type: command.type, text: "", checked: false, meeting: command.type === "meeting" ? createEmptyMeetingData() : undefined, details: undefined, imageData: undefined, caption: undefined, url: undefined, targetPageId: undefined });
+    updateBlock(blockId, { type: command.type, text: "", rich: undefined, checked: false, meeting: command.type === "meeting" ? createEmptyMeetingData() : undefined, details: undefined, imageData: undefined, caption: undefined, url: undefined, targetPageId: undefined });
     setSlashBlockId(null);
     setSlashIndex(0);
     setMenuBlockId(null);
@@ -260,11 +501,14 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
 
   const rememberCopiedBlocks = (copiedBlocks: ContentBlock[]) => {
     const copyId = makeId("copy");
-    richBlockClipboard.set(copyId, copiedBlocks.map((block) => ({ ...block })));
+    const stored = copiedBlocks.map((block) => ({ ...block }));
+    richBlockClipboard.set(copyId, stored);
     if (richBlockClipboard.size > 50) {
       const oldestCopyId = richBlockClipboard.keys().next().value;
       if (oldestCopyId) richBlockClipboard.delete(oldestCopyId);
     }
+    // Keep a copy in IndexedDB so a reload (F5) does not lose the rich paste.
+    void saveRichCopy(copyId, stored).catch(() => { /* o clipboard em memória continua valendo nesta sessão */ });
     return copyId;
   };
 
@@ -381,16 +625,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     focusBlock(blockId);
   };
 
-  const pasteBlock = (event: ClipboardEvent<HTMLTextAreaElement>, block: ContentBlock, index: number) => {
-    const html = event.clipboardData.getData("text/html");
-    const copyId = html.match(/<!--\s*workspace-lab:(copy-[a-f0-9-]+)\s*-->/i)?.[1];
-    const copiedBlocks = copyId ? richBlockClipboard.get(copyId) : undefined;
-    if (!copiedBlocks?.length) return;
-
-    event.preventDefault();
-    const input = event.currentTarget;
-    const head = block.text.slice(0, input.selectionStart);
-    const tail = block.text.slice(input.selectionEnd);
+  const applyPastedBlocks = (copiedBlocks: ContentBlock[], block: ContentBlock, index: number, head: string, tail: string) => {
     const replacements: ContentBlock[] = [];
     if (head) replacements.push({ ...block, text: head });
     const copiedGroupCounts = new Map<string, number>();
@@ -418,6 +653,35 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     focusBlock((tail ? replacements.at(-1) : pasted.at(-1))!.id, 0);
   };
 
+  const pasteBlock = (event: ClipboardEvent<HTMLElement | HTMLTextAreaElement>, block: ContentBlock, index: number) => {
+    const html = event.clipboardData.getData("text/html");
+    const copyId = html.match(/<!--\s*workspace-lab:(copy-[a-f0-9-]+)\s*-->/i)?.[1];
+    const input = event.currentTarget as HTMLTextAreaElement | HTMLElement;
+    if (copyId) {
+      // Our own rich copy: always intercept (synchronously) and split the block around the caret.
+      event.preventDefault();
+      const isTextarea = typeof (input as HTMLTextAreaElement).selectionStart === "number";
+      const head = isTextarea ? block.text.slice(0, (input as HTMLTextAreaElement).selectionStart) : block.text.slice(0, caretOffset(input as HTMLElement));
+      const tail = isTextarea ? block.text.slice((input as HTMLTextAreaElement).selectionEnd) : block.text.slice(caretOffset(input as HTMLElement));
+      const cached = richBlockClipboard.get(copyId);
+      if (cached?.length) {
+        applyPastedBlocks(cached, block, index, head, tail);
+        return;
+      }
+      // After a reload the in-memory copy is gone; recover it from IndexedDB.
+      void loadRichCopy(copyId).then((loaded) => {
+        if (loaded?.length) applyPastedBlocks(loaded, block, index, head, tail);
+      }).catch(() => setCopyNotice("A cópia rich expirou. Cole o texto novamente normalmente."));
+      return;
+    }
+    if (!isRichTextBlock(block)) return;
+    // External paste: insert plain text only, keeping the block structure intact.
+    event.preventDefault();
+    const text = event.clipboardData.getData("text/plain").replace(/\r\n/g, "\n");
+    if (text) document.execCommand("insertText", false, text);
+    commitEditable(input as HTMLElement);
+  };
+
   const onTextChange = (block: ContentBlock, text: string, input: HTMLTextAreaElement) => {
     const shortcutType = block.type === "paragraph" && markdownShortcutType(text);
     if (shortcutType) {
@@ -437,6 +701,175 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     }
   };
 
+  const onEditableInput = (block: ContentBlock, element: HTMLElement) => {
+    const text = element.innerText;
+    const shortcutType = block.type === "paragraph" && markdownShortcutType(text);
+    if (shortcutType) {
+      updateBlock(block.id, { type: shortcutType, text: "", rich: undefined, checked: false });
+      setSlashBlockId(null);
+      setMenuBlockId(null);
+      return;
+    }
+    updateBlock(block.id, { text, rich: element.innerHTML });
+    if (text.startsWith("/") && text.split("\n").length === 1) {
+      setSlashBlockId(block.id);
+      setSlashIndex(0);
+    } else if (slashBlockId === block.id) {
+      setSlashBlockId(null);
+    }
+  };
+
+  const onEditableCopy = (event: ClipboardEvent<HTMLElement>, block: ContentBlock) => {
+    const selection = window.getSelection();
+    if (!selectedBlockSet.has(block.id) || !selection?.isCollapsed) return;
+    const copied = getSelectedBlocks();
+    if (!copied.length) return;
+    try {
+      setRichClipboardData(event.clipboardData, copied);
+      event.preventDefault();
+      setCopyNotice(`${copied.length} ${copied.length === 1 ? "bloco copiado" : "blocos copiados"}.`);
+    } catch {
+      /* copia padrão do navegador */
+    }
+  };
+
+  const onEditableCut = (event: ClipboardEvent<HTMLElement>, block: ContentBlock) => {
+    const selection = window.getSelection();
+    if (!selectedBlockSet.has(block.id) || !selection?.isCollapsed) return;
+    const copied = getSelectedBlocks();
+    if (!copied.length) return;
+    try {
+      setRichClipboardData(event.clipboardData, copied);
+      event.preventDefault();
+      deleteSelectedBlocks();
+    } catch {
+      /* corte padrão do navegador */
+    }
+  };
+
+  const onBlockKeyDown = (event: ReactKeyboardEvent<HTMLElement>, block: ContentBlock, index: number, element: HTMLElement, slash: { open: boolean; visible: boolean; matches: BlockCommand[] }) => {
+    const isEditable = element.classList.contains("block-editable");
+    const selection = window.getSelection();
+    const collapsed = isEditable ? (selection?.isCollapsed ?? true) : (element as HTMLTextAreaElement).selectionStart === (element as HTMLTextAreaElement).selectionEnd;
+    const startOffset = isEditable ? selectionOffset(element, true) : ((element as HTMLTextAreaElement).selectionStart ?? 0);
+    const endOffset = isEditable ? selectionOffset(element, false) : ((element as HTMLTextAreaElement).selectionEnd ?? 0);
+
+    if (slash.open && event.key === "Escape") {
+      event.preventDefault();
+      setSlashBlockId(null);
+      return;
+    }
+    if (slash.visible && event.key === "ArrowDown") {
+      event.preventDefault();
+      setSlashIndex((value) => Math.min(value + 1, slash.matches.length - 1));
+      return;
+    }
+    if (slash.visible && event.key === "ArrowUp") {
+      event.preventDefault();
+      setSlashIndex((value) => Math.max(value - 1, 0));
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (selectedBlockIds.length > 0) {
+        clearSelection();
+      } else {
+        setSelectedBlockIds([block.id]);
+        setSelectionAnchorId(block.id);
+        setSelectionCursorId(block.id);
+      }
+      return;
+    }
+    const hasCommandModifier = event.ctrlKey || event.metaKey;
+    if (isEditable && hasCommandModifier && !event.shiftKey) {
+      const key = event.key.toLowerCase();
+      if (key === "b") { event.preventDefault(); document.execCommand("bold"); commitEditable(element); return; }
+      if (key === "i") { event.preventDefault(); document.execCommand("italic"); commitEditable(element); return; }
+      if (key === "e") { event.preventDefault(); toggleInlineCode(); commitEditable(element); return; }
+      if (key === "k") {
+        event.preventDefault();
+        event.stopPropagation();
+        applyLinkCommand(element);
+        return;
+      }
+    }
+    if (hasCommandModifier && event.key.toLowerCase() === "a" && !selectedBlockSet.has(block.id)) {
+      event.preventDefault();
+      setSelectedBlockIds([block.id]);
+      setSelectionAnchorId(block.id);
+      setSelectionCursorId(block.id);
+      return;
+    }
+    if (hasCommandModifier && event.key.toLowerCase() === "d" && selectedBlockSet.has(block.id)) {
+      event.preventDefault();
+      duplicateSelectedBlocks();
+      return;
+    }
+    if (hasCommandModifier && event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown") && selectedBlockSet.has(block.id)) {
+      event.preventDefault();
+      moveSelection(event.key === "ArrowUp" ? -1 : 1);
+      return;
+    }
+    if (event.shiftKey && !hasCommandModifier && (event.key === "ArrowUp" || event.key === "ArrowDown") && selectedBlockSet.has(block.id)) {
+      const currentIndex = blocks.findIndex((item) => item.id === (selectionCursorId ?? block.id));
+      const targetIndex = currentIndex + (event.key === "ArrowUp" ? -1 : 1);
+      if (targetIndex >= 0 && targetIndex < blocks.length) {
+        event.preventDefault();
+        selectRange(selectionAnchorId ?? block.id, blocks[targetIndex].id);
+        focusBlock(blocks[targetIndex].id);
+      }
+      return;
+    }
+    if (!hasCommandModifier && !event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown") && selectedBlockSet.has(block.id)) {
+      const currentIndex = blocks.findIndex((item) => item.id === block.id);
+      const targetIndex = currentIndex + (event.key === "ArrowUp" ? -1 : 1);
+      if (targetIndex >= 0 && targetIndex < blocks.length) {
+        event.preventDefault();
+        const targetId = blocks[targetIndex].id;
+        setSelectedBlockIds([targetId]);
+        setSelectionAnchorId(targetId);
+        setSelectionCursorId(targetId);
+        focusBlock(targetId);
+      }
+      return;
+    }
+    if ((event.key === "Backspace" || event.key === "Delete") && selectedBlockSet.has(block.id) && collapsed) {
+      event.preventDefault();
+      deleteSelectedBlocks();
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (slash.visible) {
+        applyCommand(block.id, slash.matches[Math.min(slashIndex, slash.matches.length - 1)]);
+        return;
+      }
+      const before = block.text.slice(0, startOffset);
+      const after = block.text.slice(endOffset);
+      if (!block.text && ["numbered", "bulleted", "todo"].includes(block.type)) {
+        updateBlock(block.id, { type: "paragraph", rich: undefined, checked: false });
+        return;
+      }
+      const nextBlock: ContentBlock = { id: makeId("block"), type: block.type, text: after, checked: false, color: block.color, background: block.background };
+      const next = [...blocks];
+      next.splice(index, 1, { ...block, text: before, rich: isEditable && endOffset === block.text.length && startOffset === 0 ? block.rich : undefined }, nextBlock);
+      onChange(next);
+      setSlashBlockId(null);
+      focusBlock(nextBlock.id, 0);
+      return;
+    }
+    if (isEditable && event.key === "Enter" && event.shiftKey) {
+      event.preventDefault();
+      document.execCommand("insertLineBreak");
+      commitEditable(element);
+      return;
+    }
+    if (event.key === "Backspace" && block.text.length === 0 && blocks.length > 1) {
+      event.preventDefault();
+      deleteBlock(index);
+    }
+  };
+
   const numberedPositions = blocks.reduce<number[]>((positions, block, index) => {
     positions.push(block.type === "numbered" ? (positions[index - 1] ?? 0) + 1 : 0);
     return positions;
@@ -444,6 +877,15 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
 
   return (
     <div className="block-editor" onClick={() => setMenuBlockId(null)}>
+      {formatToolbar && (
+        <div className="format-toolbar" role="toolbar" aria-label="Formatação do texto selecionado" style={{ left: formatToolbar.x, top: formatToolbar.y }} onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.preventDefault()}>
+          <button type="button" title="Negrito (Ctrl+B)" aria-label="Negrito" onClick={() => applyRichCommand(formatToolbar.blockId, "bold")}><Bold size={14} /></button>
+          <button type="button" title="Itálico (Ctrl+I)" aria-label="Itálico" onClick={() => applyRichCommand(formatToolbar.blockId, "italic")}><Italic size={14} /></button>
+          <button type="button" title="Código inline (Ctrl+E)" aria-label="Código inline" onClick={() => applyRichCommand(formatToolbar.blockId, "code")}><Code size={14} /></button>
+          <button type="button" title="Link (Ctrl+K)" aria-label="Adicionar link" onClick={() => applyRichCommand(formatToolbar.blockId, "link")}><Link2 size={14} /></button>
+          <button type="button" title="Remover link" aria-label="Remover link" onClick={() => applyRichCommand(formatToolbar.blockId, "unlink")}><Unlink size={14} /></button>
+        </div>
+      )}
       {selectedContentBlocks.length > 0 && (
         <div className="block-selection-toolbar" role="toolbar" aria-label="Ações dos blocos selecionados" onClick={(event) => event.stopPropagation()}>
           <strong>{selectedContentBlocks.length} {selectedContentBlocks.length === 1 ? "bloco selecionado" : "blocos selecionados"}</strong>
@@ -514,6 +956,10 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
               <PageLinkBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} pages={pages} onNavigate={onNavigate} />
             ) : block.type === "divider" ? (
               <button className="divider-block" type="button" aria-label="Divisor. Pressione Enter para adicionar um bloco abaixo." onClick={() => insertAfter(index)}><span /></button>
+            ) : block.type === "toc" ? (
+              <div className="block-content-wrap">
+                <TocBlock blocks={blocks} />
+              </div>
             ) : (
               <div className="block-content-wrap">
                 {block.type === "todo" && (
@@ -528,149 +974,85 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
                 )}
                 {block.type === "bulleted" && <span className="list-marker bullet-marker" aria-hidden="true">•</span>}
                 {block.type === "numbered" && <span className="list-marker number-marker" aria-hidden="true">{numberedPositions[index]}.</span>}
-                {block.type === "callout" && <span className="callout-marker" aria-hidden="true">✦</span>}
-                <textarea
-                  className="block-input"
-                  data-block-id={block.id}
-                  aria-label={`Bloco ${block.type.replace("heading", "título ")}`}
-                  aria-controls={slashMenuOpen ? `slash-menu-${block.id}` : undefined}
-                  aria-activedescendant={showSlashMenu ? `slash-option-${block.id}-${Math.min(slashIndex, matches.length - 1)}` : undefined}
-                  rows={Math.max(1, block.text.split("\n").length)}
-                  value={block.text}
-                  spellCheck
-                  placeholder={block.type === "paragraph" ? "Digite '/' para ver os comandos..." : ""}
-                  onFocus={() => setMenuBlockId(null)}
-                  onChange={(event) => {
-                    onTextChange(block, event.target.value, event.target);
-                    if (selectedBlockSet.has(block.id)) clearSelection();
-                  }}
-                  onCopy={(event) => {
-                    if (!selectedBlockSet.has(block.id) || event.currentTarget.selectionStart !== event.currentTarget.selectionEnd) return;
-                    const copied = getSelectedBlocks();
-                    if (!copied.length) return;
-                    try {
-                      setRichClipboardData(event.clipboardData, copied);
-                      event.preventDefault();
-                      setCopyNotice(`${copied.length} ${copied.length === 1 ? "bloco copiado" : "blocos copiados"}.`);
-                    } catch {
-                      return;
-                    }
-                  }}
-                  onCut={(event) => {
-                    if (!selectedBlockSet.has(block.id) || event.currentTarget.selectionStart !== event.currentTarget.selectionEnd) return;
-                    const copied = getSelectedBlocks();
-                    if (!copied.length) return;
-                    try {
-                      setRichClipboardData(event.clipboardData, copied);
-                      event.preventDefault();
-                      deleteSelectedBlocks();
-                    } catch {
-                      return;
-                    }
-                  }}
-                  onPaste={(event) => pasteBlock(event, block, index)}
-                  onKeyDown={(event) => {
-                    if (slashMenuOpen && event.key === "Escape") {
-                      event.preventDefault();
-                      setSlashBlockId(null);
-                      return;
-                    }
-                    if (showSlashMenu && event.key === "ArrowDown") {
-                      event.preventDefault();
-                      setSlashIndex((value) => Math.min(value + 1, matches.length - 1));
-                      return;
-                    }
-                    if (showSlashMenu && event.key === "ArrowUp") {
-                      event.preventDefault();
-                      setSlashIndex((value) => Math.max(value - 1, 0));
-                      return;
-                    }
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      if (selectedBlockIds.length > 0) {
-                        clearSelection();
-                      } else {
-                        setSelectedBlockIds([block.id]);
-                        setSelectionAnchorId(block.id);
-                        setSelectionCursorId(block.id);
-                      }
-                      return;
-                    }
-                    const hasCommandModifier = event.ctrlKey || event.metaKey;
-                    if (hasCommandModifier && event.key.toLowerCase() === "a" && !selectedBlockSet.has(block.id)) {
-                      event.preventDefault();
-                      setSelectedBlockIds([block.id]);
-                      setSelectionAnchorId(block.id);
-                      setSelectionCursorId(block.id);
-                      return;
-                    }
-                    if (hasCommandModifier && event.key.toLowerCase() === "d" && selectedBlockSet.has(block.id)) {
-                      event.preventDefault();
-                      duplicateSelectedBlocks();
-                      return;
-                    }
-                    if (hasCommandModifier && event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown") && selectedBlockSet.has(block.id)) {
-                      event.preventDefault();
-                      moveSelection(event.key === "ArrowUp" ? -1 : 1);
-                      return;
-                    }
-                    if (event.shiftKey && !hasCommandModifier && (event.key === "ArrowUp" || event.key === "ArrowDown") && selectedBlockSet.has(block.id)) {
-                      const currentIndex = blocks.findIndex((item) => item.id === (selectionCursorId ?? block.id));
-                      const targetIndex = currentIndex + (event.key === "ArrowUp" ? -1 : 1);
-                      if (targetIndex >= 0 && targetIndex < blocks.length) {
+                {block.type === "callout" && (
+                  <span className="callout-marker-wrap">
+                    <button
+                      className="callout-icon-button"
+                      type="button"
+                      title="Escolher ícone do destaque"
+                      aria-label="Escolher ícone do destaque"
+                      onClick={() => setCalloutIconBlockId(calloutIconBlockId === block.id ? null : block.id)}
+                    >
+                      {block.calloutIcon ?? "✦"}
+                    </button>
+                    {calloutIconBlockId === block.id && (
+                      <span className="callout-icon-picker popover-menu" role="listbox" aria-label="Escolher ícone do destaque" onMouseDown={(event) => event.preventDefault()}>
+                        {CALLOUT_ICONS.map((icon) => <button type="button" key={icon} role="option" aria-selected={block.calloutIcon === icon} onClick={() => { updateBlock(block.id, { calloutIcon: icon }); setCalloutIconBlockId(null); }}>{icon}</button>)}
+                      </span>
+                    )}
+                  </span>
+                )}
+                {isRichTextBlock(block) ? (
+                  <RichTextEditable
+                    block={block}
+                    ariaLabel={`Bloco ${block.type.replace("heading", "título ")}`}
+                    ariaControls={slashMenuOpen ? `slash-menu-${block.id}` : undefined}
+                    ariaActiveDescendant={showSlashMenu ? `slash-option-${block.id}-${Math.min(slashIndex, matches.length - 1)}` : undefined}
+                    placeholder={block.type === "paragraph" ? "Digite '/' para ver os comandos..." : undefined}
+                    onInput={(element) => {
+                      onEditableInput(block, element);
+                      if (selectedBlockSet.has(block.id)) clearSelection();
+                    }}
+                    onKeyDown={(event, element) => onBlockKeyDown(event, block, index, element, { open: slashMenuOpen, visible: showSlashMenu, matches })}
+                    onPaste={(event) => pasteBlock(event, block, index)}
+                    onCopy={(event) => onEditableCopy(event, block)}
+                    onCut={(event) => onEditableCut(event, block)}
+                    onFocus={() => setMenuBlockId(null)}
+                  />
+                ) : (
+                  <textarea
+                    className="block-input"
+                    data-block-id={block.id}
+                    aria-label={`Bloco ${block.type.replace("heading", "título ")}`}
+                    aria-controls={slashMenuOpen ? `slash-menu-${block.id}` : undefined}
+                    aria-activedescendant={showSlashMenu ? `slash-option-${block.id}-${Math.min(slashIndex, matches.length - 1)}` : undefined}
+                    rows={Math.max(1, block.text.split("\n").length)}
+                    value={block.text}
+                    spellCheck
+                    placeholder={block.type === "paragraph" ? "Digite '/' para ver os comandos..." : ""}
+                    onFocus={() => setMenuBlockId(null)}
+                    onChange={(event) => {
+                      onTextChange(block, event.target.value, event.target);
+                      if (selectedBlockSet.has(block.id)) clearSelection();
+                    }}
+                    onCopy={(event) => {
+                      if (!selectedBlockSet.has(block.id) || event.currentTarget.selectionStart !== event.currentTarget.selectionEnd) return;
+                      const copied = getSelectedBlocks();
+                      if (!copied.length) return;
+                      try {
+                        setRichClipboardData(event.clipboardData, copied);
                         event.preventDefault();
-                        selectRange(selectionAnchorId ?? block.id, blocks[targetIndex].id);
-                        focusBlock(blocks[targetIndex].id);
-                      }
-                      return;
-                    }
-                    if (!hasCommandModifier && !event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown") && selectedBlockSet.has(block.id)) {
-                      const currentIndex = blocks.findIndex((item) => item.id === block.id);
-                      const targetIndex = currentIndex + (event.key === "ArrowUp" ? -1 : 1);
-                      if (targetIndex >= 0 && targetIndex < blocks.length) {
-                        event.preventDefault();
-                        const targetId = blocks[targetIndex].id;
-                        setSelectedBlockIds([targetId]);
-                        setSelectionAnchorId(targetId);
-                        setSelectionCursorId(targetId);
-                        focusBlock(targetId);
-                      }
-                      return;
-                    }
-                    if ((event.key === "Backspace" || event.key === "Delete") && selectedBlockSet.has(block.id) && event.currentTarget.selectionStart === event.currentTarget.selectionEnd) {
-                      event.preventDefault();
-                      deleteSelectedBlocks();
-                      return;
-                    }
-                    if (event.key === "Enter" && !event.shiftKey) {
-                      event.preventDefault();
-                      if (showSlashMenu) {
-                        applyCommand(block.id, matches[Math.min(slashIndex, matches.length - 1)]);
+                        setCopyNotice(`${copied.length} ${copied.length === 1 ? "bloco copiado" : "blocos copiados"}.`);
+                      } catch {
                         return;
                       }
-                      const target = event.currentTarget;
-                      const start = target.selectionStart;
-                      const end = target.selectionEnd;
-                      const before = block.text.slice(0, start);
-                      const after = block.text.slice(end);
-                      if (!block.text && ["numbered", "bulleted", "todo"].includes(block.type)) {
-                        updateBlock(block.id, { type: "paragraph", checked: false });
+                    }}
+                    onCut={(event) => {
+                      if (!selectedBlockSet.has(block.id) || event.currentTarget.selectionStart !== event.currentTarget.selectionEnd) return;
+                      const copied = getSelectedBlocks();
+                      if (!copied.length) return;
+                      try {
+                        setRichClipboardData(event.clipboardData, copied);
+                        event.preventDefault();
+                        deleteSelectedBlocks();
+                      } catch {
                         return;
                       }
-                      const nextBlock: ContentBlock = { id: makeId("block"), type: block.type, text: after, checked: false, color: block.color, background: block.background };
-                      const next = [...blocks];
-                      next.splice(index, 1, { ...block, text: before }, nextBlock);
-                      onChange(next);
-                      setSlashBlockId(null);
-                      focusBlock(nextBlock.id, 0);
-                      return;
-                    }
-                    if (event.key === "Backspace" && block.text.length === 0 && blocks.length > 1) {
-                      event.preventDefault();
-                      deleteBlock(index);
-                    }
-                  }}
-                />
+                    }}
+                    onPaste={(event) => pasteBlock(event, block, index)}
+                    onKeyDown={(event) => onBlockKeyDown(event, block, index, event.currentTarget, { open: slashMenuOpen, visible: showSlashMenu, matches })}
+                  />
+                )}
                 {block.type === "todo" && block.checked && <span className="completed-sr-only">Concluída</span>}
                 {slashMenuOpen && (
                   <div className="slash-menu" id={`slash-menu-${block.id}`} role="listbox" aria-label="Inserir um bloco" onMouseDown={(event) => event.preventDefault()}>
@@ -687,7 +1069,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
                         onMouseEnter={() => setSlashIndex(commandIndex)}
                         onClick={() => applyCommand(block.id, command)}
                       >
-                        <span className={`command-icon command-${command.type}`}>{command.type === "todo" ? "☐" : command.type === "divider" ? "—" : command.type.startsWith("heading") ? "T" : command.type === "quote" ? "“" : command.type === "code" ? "</>" : command.type === "bulleted" ? "•" : command.type === "numbered" ? "1." : command.type === "callout" ? "✦" : command.type === "toggle" ? "▸" : command.type === "image" ? "▧" : command.type === "bookmark" ? "↗" : command.type === "pageLink" ? "↪" : command.type === "meeting" ? "◉" : "¶"}</span>
+                        <span className={`command-icon command-${command.type}`}>{command.type === "todo" ? "☐" : command.type === "divider" ? "—" : command.type.startsWith("heading") ? "T" : command.type === "quote" ? "“" : command.type === "code" ? "</>" : command.type === "bulleted" ? "•" : command.type === "numbered" ? "1." : command.type === "callout" ? "✦" : command.type === "toggle" ? "▸" : command.type === "image" ? "▧" : command.type === "bookmark" ? "↗" : command.type === "pageLink" ? "↪" : command.type === "meeting" ? "◉" : command.type === "toc" ? "☰" : "¶"}</span>
                         <span><strong>{command.label}</strong><small>{command.description}</small></span>
                         <kbd>/{command.shortcut}</kbd>
                       </button>
@@ -701,7 +1083,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       })}
       <button className="add-block-button" type="button" onClick={() => insertAfter(blocks.length - 1)}><Plus size={15} /> Adicionar bloco</button>
       {copyNotice && <div className="block-copy-notice" role="status">{copyNotice}</div>}
-      <div className="editor-hint">Digite <kbd>/</kbd> para ver comandos <span>·</span> Use <kbd>#</kbd>, <kbd>-</kbd> ou <kbd>[]</kbd> no início da linha <span>·</span> <kbd>Enter</kbd> cria um bloco</div>
+      <div className="editor-hint">Digite <kbd>/</kbd> para ver comandos <span>·</span> Use <kbd>#</kbd>, <kbd>-</kbd> ou <kbd>[ ]</kbd> no início da linha <span>·</span> <kbd>Enter</kbd> cria um bloco <span>·</span> Selecione texto e use <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>Ctrl</kbd>+<kbd>I</kbd> <kbd>Ctrl</kbd>+<kbd>E</kbd> <kbd>Ctrl</kbd>+<kbd>K</kbd></div>
     </div>
   );
 }

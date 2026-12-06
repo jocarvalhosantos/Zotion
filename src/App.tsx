@@ -68,6 +68,7 @@ function App() {
     }));
   }, []);
   const [view, setView] = useState<"home" | "page">("home");
+  const [systemPrefersDark, setSystemPrefersDark] = useState(() => typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)")?.matches === true);
   const [persistedLibrary, setPersistedLibrary] = useState(library);
   const [saveFailed, setSaveFailed] = useState(false);
   const saveState = saveFailed ? "error" : persistedLibrary === library ? "saved" : "saving";
@@ -120,6 +121,14 @@ function App() {
     const timer = window.setTimeout(() => setToast(""), 6500);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!media) return;
+    const onChange = (event: MediaQueryListEvent) => setSystemPrefersDark(event.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     if (searchOpen) requestAnimationFrame(() => searchInputRef.current?.focus());
@@ -291,7 +300,8 @@ function App() {
   const avatar = (library.profileName.trim() || "V").slice(0, 1).toUpperCase();
   const pageActiveId = view === "page" ? currentPage?.id : undefined;
 
-  return <div className={"app-shell" + (workspace.theme === "dark" ? " theme-dark" : "")}>
+  const resolvedTheme = workspace.theme === "system" ? (systemPrefersDark ? "dark" : "light") : workspace.theme;
+  return <div className={"app-shell" + (resolvedTheme === "dark" ? " theme-dark" : "")}>
     <input ref={importInputRef} className="sr-only" type="file" accept=".json,.md,.markdown,.txt,application/json,text/markdown,text/plain" onChange={importWorkspace} />
     {loadError ? <main className="app-recovery"><FolderTree size={40} /><h1>Seus dados precisam de atenção</h1><p>{loadError} Os dados salvos foram mantidos sem alterações.</p><div className="app-recovery-actions"><button className="workspace-secondary-button" type="button" onClick={() => downloadData(window.localStorage.getItem(LIBRARY_STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_STORAGE_KEY) ?? "", "dados-locais-para-recuperar.json")}>Baixar dados salvos</button><button className="workspace-primary-button" type="button" onClick={() => importInputRef.current?.click()}>Importar um backup</button></div></main> : <>
       {mobileMenuOpen && <button className="mobile-sidebar-scrim" aria-label="Fechar barra lateral" onClick={() => setMobileMenuOpen(false)} />}

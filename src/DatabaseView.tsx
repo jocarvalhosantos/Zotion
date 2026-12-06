@@ -47,6 +47,8 @@ const PROPERTY_TYPE_LABELS: Record<DatabasePropertyType, string> = {
   Phone: "Telefone",
   Person: "Pessoa",
   Relation: "Relação",
+  Created: "Criado em",
+  LastEdited: "Última edição em",
   Rollup: "Rollup",
   Formula: "Fórmula",
 };

@@ -33,7 +33,8 @@ function blockToMarkdown(block: ContentBlock, number: number): string {
     case "numbered": return `${number}. ${block.text.replace(/\n/g, "\n   ")}`;
     case "todo": return `- [${block.checked ? "x" : " "}] ${block.text.replace(/\n/g, "\n  ")}`;
     case "quote": return quote(block.text);
-    case "callout": return quote(`💡 ${block.text}`);
+    case "callout": return quote(`${block.calloutIcon ?? "💡"} ${block.text}`);
+    case "toc": return "";
     case "code": return fencedCode(block.text);
     case "divider": return "---";
     case "toggle": return `**${inline(block.text || "Detalhes")}**${block.details ? `\n\n${quote(block.details)}` : ""}`;
