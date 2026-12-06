@@ -15,6 +15,7 @@ import { BlockColorMenu, BookmarkBlock, ImageBlock, PageLinkBlock, ToggleBlock }
 import { CodeBlock, EmbedBlock, EquationBlock, TableBlock, DEFAULT_TABLE_MARKDOWN } from "./AdvancedBlocks";
 import { useConfirm } from "./WorkspacePanels";
 import { loadRichCopy, saveRichCopy } from "./richClipboardStore";
+import { htmlToBlocks } from "./webPaste";
 
 interface BlockEditorProps {
   blocks: ContentBlock[];
@@ -753,10 +754,25 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       return;
     }
     if (!isRichTextBlock(block)) return;
-    // External paste: insert plain text only, keeping the block structure intact.
+    // External paste: HTML da web → blocos Zotion (#4b); sem HTML, texto puro.
     event.preventDefault();
-    const text = event.clipboardData.getData("text/plain").replace(/\r\n/g, "\n");
-    if (text) document.execCommand("insertText", false, text);
+    const isTextarea = typeof (input as HTMLTextAreaElement).selectionStart === "number";
+    const head = isTextarea ? block.text.slice(0, (input as HTMLTextAreaElement).selectionStart) : block.text.slice(0, caretOffset(input as HTMLElement));
+    const tail = isTextarea ? block.text.slice((input as HTMLTextAreaElement).selectionEnd) : block.text.slice(caretOffset(input as HTMLElement));
+    const plainText = event.clipboardData.getData("text/plain").replace(/\r\n/g, "\n");
+    if (html.trim() && html.length < 500_000) {
+      const webBlocks = htmlToBlocks(html);
+      const isSinglePlainParagraph = webBlocks.length === 1 && webBlocks[0].type === "paragraph" && !(webBlocks[0].rich ?? "").includes("<");
+      if (webBlocks.length && !isSinglePlainParagraph) {
+        applyPastedBlocks(webBlocks, block, index, head, tail);
+        return;
+      }
+    }
+    if (plainText.includes("\n")) {
+      applyPastedBlocks(plainText.split("\n").map((line) => ({ id: makeId("block"), type: "paragraph" as const, text: line })), block, index, head, tail);
+      return;
+    }
+    if (plainText) document.execCommand("insertText", false, plainText);
     commitEditable(input as HTMLElement);
   };
 
