@@ -302,6 +302,20 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     return () => document.removeEventListener("selectionchange", onSelectionChange);
   }, []);
 
+  // S4: Escape fecha qualquer popover do editor (menu do bloco, seletor de ícone
+  // do callout, menu de comandos), independentemente de onde o foco está.
+  useEffect(() => {
+    if (!slashBlockId && !calloutIconBlockId && !menuBlockId) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setSlashBlockId(null);
+      setCalloutIconBlockId(null);
+      setMenuBlockId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [slashBlockId, calloutIconBlockId, menuBlockId]);
+
   const handleRecorderBusyChange = useCallback((blockId: string, busy: boolean) => {
     setBusyMeetingIds((current) => busy
       ? current.includes(blockId) ? current : [...current, blockId]
