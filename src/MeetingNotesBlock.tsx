@@ -5,6 +5,7 @@ import { createEmptyMeetingData, makeId } from "./model";
 import type { ContentBlock, MeetingActionItem, MeetingNotesData } from "./model";
 import { deleteMeetingAudioSegment, listMeetingAudioSegments, saveMeetingAudioSegment } from "./meetingAudioStore";
 import type { MeetingAudioSegment } from "./meetingAudioStore";
+import { useConfirm } from "./WorkspacePanels";
 
 type RecorderStatus = "idle" | "requesting" | "recording" | "paused" | "saving";
 
@@ -28,12 +29,32 @@ function formatRecordedAt(value: string): string {
   return date.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
 }
 
+const SUMMARY_STOPWORDS = new Set([
+  "a", "ao", "aos", "aquele", "aquela", "as", "à", "às", "cada", "com", "como", "da", "das", "de", "dela", "dele", "delas", "deles", "do", "dos", "e", "ela", "ele", "elas", "eles", "em", "enquanto", "entre", "essa", "esse", "essas", "esses", "esta", "este", "estas", "estes", "isso", "isto", "já", "lhes", "lhe", "mas", "muita", "muitas", "muito", "muitos", "não", "na", "nas", "nem", "no", "nos", "nós", "num", "numa", "onde", "ou", "para", "pelo", "pela", "pelas", "pelos", "pouca", "pouco", "que", "quem", "se", "sem", "ser", "seu", "seus", "sua", "suas", "são", "também", "tem", "têm", "temos", "têm", "um", "uma", "uns", "umas", "você", "vocês", "voce", "então", "entao", "mais", "menos", "foi", "eram", "era", "está", "estão", "aqui", "ali", "agora", "hoje", "depois", "antes", "todos", "todas", "tudo", "nada", "algo", "algum", "alguma", "quando", "quanto", "quais", "pode", "podem", "poder", "vai", "vão", "deve", "devem", "precisa", "precisam", "porque", "pois", "então", "apenas", "ainda", "sempre", "nunca", "muito", "bem", "tão", "tão", "assim", "entretanto", "além", "isso", "daí", "lá", "cá",
+].map((word) => word.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()));
+
+const normalizeSummaryText = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+/** Resumo extrativo local: pontua frases pela frequência de palavras significativas (sem chamada externa). */
+function extractLocalSummary(sentences: string[], maxCount = 4): string {
+  if (sentences.length <= maxCount) return sentences.join(" ").slice(0, 1400);
+  const frequencies = new Map<string, number>();
+  const tokensOf = (sentence: string) => normalizeSummaryText(sentence).split(/[^a-z0-9]+/).filter((token) => token.length >= 3 && !SUMMARY_STOPWORDS.has(token));
+  for (const sentence of sentences) for (const token of tokensOf(sentence)) frequencies.set(token, (frequencies.get(token) ?? 0) + 1);
+  const ranked = sentences.map((sentence, index) => {
+    const tokens = tokensOf(sentence);
+    const total = tokens.reduce((sum, token) => sum + (frequencies.get(token) ?? 0), 0);
+    return { index, score: tokens.length ? total / Math.sqrt(tokens.length) : 0 };
+  }).sort((a, b) => b.score - a.score || a.index - b.index).slice(0, maxCount).sort((a, b) => a.index - b.index);
+  return ranked.map((entry) => sentences[entry.index]).join(" ").slice(0, 1400);
+}
+
 function createSummaryDraft(transcript: string): { summary: string; actions: MeetingActionItem[] } {
   const sentences = transcript
     .split(/\r?\n+|(?<=[.!?])\s+/u)
     .map((sentence) => sentence.trim())
     .filter((sentence) => sentence.length > 12);
-  const summary = sentences.slice(0, 5).join(" ").slice(0, 1400);
+  const summary = extractLocalSummary(sentences);
   const actionPattern = /\b(ação|ac(?:ao|ão)|pr[oó]ximo passo|ficou combinado|ficou definido|respons[aá]vel|pend[eê]ncia|vou |vamos |precisa|deve )\b/i;
   const actions = sentences
     .filter((sentence) => actionPattern.test(sentence))
@@ -53,6 +74,7 @@ export function MeetingNotesBlock({ block, onChange, onRecorderBusyChange }: Mee
   const [newActionText, setNewActionText] = useState("");
   const [failedAudioUrl, setFailedAudioUrl] = useState("");
   const [failedAudioFormat, setFailedAudioFormat] = useState("webm");
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirm();
   const [audioUrls, setAudioUrls] = useState<Record<string, string>>({});
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -262,7 +284,8 @@ export function MeetingNotesBlock({ block, onChange, onRecorderBusyChange }: Mee
   };
 
   const removeSegment = async (segment: MeetingAudioSegment) => {
-    if (!window.confirm("Excluir este áudio salvo neste navegador? A transcrição e as anotações permanecerão.")) return;
+    const confirmed = await askConfirm({ title: "Excluir áudio", message: "Excluir este áudio salvo neste navegador? A transcrição e as anotações permanecerão.", confirmLabel: "Excluir áudio" });
+    if (!confirmed) return;
     try {
       await deleteMeetingAudioSegment(segment.id);
       setSegments((current) => current.filter((item) => item.id !== segment.id));
@@ -284,13 +307,15 @@ export function MeetingNotesBlock({ block, onChange, onRecorderBusyChange }: Mee
     updateMeeting({ actionItems: meeting.actionItems.map((item) => item.id === id ? { ...item, ...update } : item) });
   };
 
-  const createDraft = () => {
+  const createDraft = async () => {
     if (!meeting.transcript.trim()) {
       setErrorMessage("Adicione ou cole uma transcrição antes de gerar o rascunho.");
       return;
     }
-    if ((meeting.summary.trim() || meeting.actionItems.length > 0)
-      && !window.confirm("Substituir o resumo e as ações atuais pelo novo rascunho local?")) return;
+    if ((meeting.summary.trim() || meeting.actionItems.length > 0)) {
+      const confirmed = await askConfirm({ title: "Gerar novo rascunho", message: "Substituir o resumo e as ações atuais pelo novo rascunho local?", confirmLabel: "Substituir" });
+      if (!confirmed) return;
+    }
     const draft = createSummaryDraft(meeting.transcript);
     updateMeeting({ summary: draft.summary, actionItems: draft.actions });
     setErrorMessage("");
@@ -401,6 +426,7 @@ export function MeetingNotesBlock({ block, onChange, onRecorderBusyChange }: Mee
       </section>
 
       <p className="meeting-storage-note">As notas ficam no armazenamento deste navegador. O áudio é salvo separadamente; exporte cada trecho para incluí-lo fora deste dispositivo. O backup JSON inclui pauta, transcrição, resumo e ações, mas não os arquivos de áudio.</p>
+      {confirmDialog}
     </section>
   );
 }

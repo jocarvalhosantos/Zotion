@@ -307,7 +307,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
   const rollupTargetPage = allPages.find((candidate) => candidate.id === selectedRollupRelationProperty?.relationDatabaseId);
   const rollupTargetProperties = [
     ...BUILTIN_DATABASE_PROPERTIES,
-    ...(rollupTargetPage?.databaseProperties ?? []).filter((property) => property.type !== "Relation" && property.type !== "Rollup" && property.type !== "Formula"),
+    ...(rollupTargetPage?.databaseProperties ?? []).filter((property) => property.type !== "Relation"),
   ];
   const selectedRollupTargetPropertyId = rollupTargetProperties.some((property) => property.id === rollupTargetPropertyId)
     ? rollupTargetPropertyId
@@ -1075,7 +1075,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
                 <label>Nome<input value={propertyName} onChange={(event) => setPropertyName(event.target.value)} placeholder="Ex.: Orçamento" aria-label="Nome da propriedade" /></label>
                 <label>Tipo<select value={propertyType} onChange={(event) => setPropertyType(event.target.value as DatabasePropertyType)} aria-label="Tipo da propriedade">{PROPERTY_TYPES.map((type) => <option key={type} value={type}>{PROPERTY_TYPE_LABELS[type]}</option>)}</select></label>
                 {(propertyType === "Created" || propertyType === "LastEdited") && <p className="database-property-help">Este campo é preenchido automaticamente pela base de dados e não pode ser editado manualmente.</p>}
-                {propertyType === "Formula" && <label>Expressão<textarea value={formulaExpression} onChange={(event) => { setFormulaExpression(event.target.value); setPropertyError(""); }} placeholder={'prop("Estimativa") * 1.1'} aria-label="Expressão da fórmula" rows={3} /><small>Use prop("Nome") para consultar um campo; há funções de texto, matemática e datas.</small></label>}
+                {propertyType === "Formula" && <label>Expressão<textarea value={formulaExpression} onChange={(event) => { setFormulaExpression(event.target.value); setPropertyError(""); }} placeholder={'prop("Estimativa") * 1.1'} aria-label="Expressão da fórmula" rows={3} /><small>Use prop("Nome") para consultar um campo; há funções de texto, matemática, datas, listas (map, filter e reduce sobre relações) e expressões regulares (test, match, matchAll, replace).</small></label>}
                 {propertyError && <p className="database-property-error" role="alert">{propertyError}</p>}
                 {(propertyType === "Select" || propertyType === "Multi-select") && <label>Opções<input value={propertyOptions} onChange={(event) => setPropertyOptions(event.target.value)} placeholder="Alto, Médio, Baixo" aria-label="Opções separadas por vírgula" /></label>}
                 {propertyType === "Relation" && <label>Base relacionada<select value={relationDatabaseId} onChange={(event) => setRelationDatabaseId(event.target.value)} aria-label="Base relacionada"><option value="">Escolher base</option>{allPages.filter((candidate) => candidate.kind === "database").map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.title}</option>)}</select></label>}

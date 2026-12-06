@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Archive, ArrowDownToLine, ArrowRight, Check, ChevronRight, Clock3, Copy, FilePlus2, FolderTree, Home, LayoutTemplate, Plus, RotateCcw, Search, Trash2, Upload, X } from "lucide-react";
 import type { Page } from "./model";
@@ -8,6 +8,43 @@ import { pageTreeIds, visiblePages } from "./workspaces";
 import { BUILTIN_TEMPLATES } from "./templates";
 import type { BuiltinTemplate } from "./templates";
 import "./WorkspacePanels.css";
+
+export interface ConfirmRequest {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+}
+
+/** Modal de confirmação no padrão Zotion (substitui o window.confirm nativo). */
+export function ConfirmDialog({ request, onCancel, onConfirm }: { request: ConfirmRequest; onCancel: () => void; onConfirm: () => void }) {
+  return <Modal title={request.title} onClose={onCancel}>
+    <div className="workspace-confirm">
+      <p className="workspace-confirm-message">{request.message}</p>
+      <div className="workspace-confirm-actions">
+        <button className="workspace-secondary-button" type="button" onClick={onCancel}>Cancelar</button>
+        <button className="workspace-primary-button danger-action" type="button" autoFocus onClick={onConfirm}>{request.confirmLabel ?? "Excluir"}</button>
+      </div>
+    </div>
+  </Modal>;
+}
+
+/** Hook de confirmação assíncrona: `const { confirm, dialog } = useConfirm(); const ok = await confirm({...});` e renderiza `{dialog}`. */
+export function useConfirm() {
+  const [request, setRequest] = useState<ConfirmRequest | null>(null);
+  const resolveRef = useRef<((value: boolean) => void) | null>(null);
+  const confirm = useCallback((next: ConfirmRequest) => new Promise<boolean>((resolve) => {
+    resolveRef.current = resolve;
+    setRequest(next);
+  }), []);
+  const finish = (result: boolean) => {
+    const resolve = resolveRef.current;
+    resolveRef.current = null;
+    setRequest(null);
+    resolve?.(result);
+  };
+  const dialog = request ? <ConfirmDialog request={request} onCancel={() => finish(false)} onConfirm={() => finish(true)} /> : null;
+  return { confirm, dialog };
+}
 
 export function Modal({ title, children, onClose, wide = false }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
   return <div className="workspace-dialog-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
@@ -39,18 +76,22 @@ interface SettingsProps {
   onUpdateProfile: (name: string) => void;
   onSwitch: (id: string) => void;
   onArchiveWorkspace: (id: string, archived: boolean) => void;
+  onDeleteWorkspace: (id: string) => void;
+  onDeleteArea: (id: string) => void;
   onNewWorkspace: () => void;
   onExport: (all: boolean) => void;
   onImport: () => void;
   onClose: () => void;
 }
 
-export function WorkspaceSettingsDialog({ library, workspace, onUpdate, onUpdateProfile, onSwitch, onArchiveWorkspace, onNewWorkspace, onExport, onImport, onClose }: SettingsProps) {
+export function WorkspaceSettingsDialog({ library, workspace, onUpdate, onUpdateProfile, onSwitch, onArchiveWorkspace, onDeleteWorkspace, onDeleteArea, onNewWorkspace, onExport, onImport, onClose }: SettingsProps) {
   const [tab, setTab] = useState("general");
   const [newArea, setNewArea] = useState("");
+  const { confirm, dialog: confirmDialog } = useConfirm();
   const activeCount = library.workspaces.filter((item) => !item.archivedAt).length;
   const updateArea = (id: string, patch: Partial<StoredWorkspace["teamspaces"][number]>) => onUpdate({ teamspaces: workspace.teamspaces.map((area) => area.id === id ? { ...area, ...patch } : area) });
   return <Modal title="Configurações" onClose={onClose} wide>
+    {confirmDialog}
     <div className="workspace-settings-layout">
       <nav className="workspace-settings-nav" aria-label="Categorias de configuração">
         {[["general", "Geral"], ["workspaces", "Workspaces"], ["areas", "Áreas"], ["templates", "Modelos"], ["data", "Dados e backup"]].map(([id, label]) => <button type="button" key={id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>{label}</button>)}
@@ -70,6 +111,7 @@ export function WorkspaceSettingsDialog({ library, workspace, onUpdate, onUpdate
             {item.id === workspace.id && <Check size={15} className="workspace-current-check" />}
             {!item.archivedAt && item.id !== workspace.id && <button type="button" onClick={() => { onSwitch(item.id); onClose(); }}>Abrir</button>}
             {item.archivedAt ? <button type="button" onClick={() => onArchiveWorkspace(item.id, false)}>Restaurar</button> : <button type="button" title={activeCount <= 1 ? "Mantenha ao menos um workspace ativo" : "Arquivar workspace"} disabled={activeCount <= 1} onClick={() => onArchiveWorkspace(item.id, true)}><Archive size={14} /></button>}
+            {item.archivedAt && <button className="workspace-text-button danger-action" type="button" title={library.workspaces.length <= 1 ? "Mantenha ao menos um workspace" : "Excluir definitivamente este workspace arquivado"} disabled={library.workspaces.length <= 1} onClick={() => onDeleteWorkspace(item.id)}><Trash2 size={14} /> Excluir definitivamente</button>}
           </div>)}</div>
           <button className="workspace-secondary-button" type="button" onClick={onNewWorkspace}><Plus size={15} /> Criar workspace</button>
         </>}
@@ -79,6 +121,7 @@ export function WorkspaceSettingsDialog({ library, workspace, onUpdate, onUpdate
             <div className="workspace-icon-name"><label>Ícone<input aria-label="Ícone da área" value={area.icon} maxLength={8} onChange={(event) => updateArea(area.id, { icon: event.target.value })} /></label><label>Nome<input aria-label="Nome da área" value={area.name} onChange={(event) => updateArea(area.id, { name: event.target.value })} maxLength={80} /></label></div>
             <label>Descrição<input value={area.description} onChange={(event) => updateArea(area.id, { description: event.target.value })} /></label>
             <button className="workspace-text-button" type="button" onClick={() => updateArea(area.id, { archivedAt: area.archivedAt ? undefined : new Date().toISOString() })}>{area.archivedAt ? <><RotateCcw size={14} /> Restaurar área</> : <><Archive size={14} /> Arquivar área</>}</button>
+            {area.archivedAt && <button className="workspace-text-button danger-action" type="button" onClick={() => onDeleteArea(area.id)}><Trash2 size={14} /> Excluir área definitivamente</button>}
           </div>)}</div>
           <form className="workspace-inline-form" onSubmit={(event) => { event.preventDefault(); if (!newArea.trim()) return; onUpdate({ teamspaces: [...workspace.teamspaces, { id: makeId("teamspace"), name: newArea.trim(), icon: "🗂️", description: "" }] }); setNewArea(""); }}>
             <input aria-label="Nome da nova área" value={newArea} onChange={(event) => setNewArea(event.target.value)} placeholder="Nome da nova área" maxLength={80} /><button className="workspace-secondary-button" type="submit" disabled={!newArea.trim()}><Plus size={14} /> Criar</button>
@@ -90,7 +133,7 @@ export function WorkspaceSettingsDialog({ library, workspace, onUpdate, onUpdate
           {workspace.templates.map((template) => <div className="workspace-template-editor" key={template.id}>
             <label>Nome<input value={template.name} onChange={(event) => onUpdate({ templates: workspace.templates.map((item) => item.id === template.id ? { ...item, name: event.target.value } : item) })} /></label>
             <label>Descrição<input value={template.description} onChange={(event) => onUpdate({ templates: workspace.templates.map((item) => item.id === template.id ? { ...item, description: event.target.value } : item) })} /></label>
-            <button className="workspace-text-button danger-action" type="button" onClick={() => { if (window.confirm("Excluir este modelo? As páginas criadas a partir dele permanecerão.")) onUpdate({ templates: workspace.templates.filter((item) => item.id !== template.id) }); }}><Trash2 size={14} /> Excluir modelo</button>
+            <button className="workspace-text-button danger-action" type="button" onClick={async () => { if (await confirm({ title: "Excluir modelo", message: "Excluir este modelo? As páginas criadas a partir dele permanecerão.", confirmLabel: "Excluir modelo" })) onUpdate({ templates: workspace.templates.filter((item) => item.id !== template.id) }); }}><Trash2 size={14} /> Excluir modelo</button>
           </div>)}
         </>}
         {tab === "data" && <>

@@ -13,6 +13,7 @@ import { MeetingNotesBlock } from "./MeetingNotesBlock";
 import { deleteMeetingAudioForBlock, listMeetingAudioSegments } from "./meetingAudioStore";
 import { BlockColorMenu, BookmarkBlock, ImageBlock, PageLinkBlock, ToggleBlock } from "./EditorExtensions";
 import { CodeBlock, EmbedBlock, EquationBlock, TableBlock, DEFAULT_TABLE_MARKDOWN } from "./AdvancedBlocks";
+import { useConfirm } from "./WorkspacePanels";
 import { loadRichCopy, saveRichCopy } from "./richClipboardStore";
 
 interface BlockEditorProps {
@@ -330,6 +331,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
   const [busyMeetingIds, setBusyMeetingIds] = useState<string[]>([]);
   const [formatToolbar, setFormatToolbar] = useState<{ blockId: string; x: number; y: number } | null>(null);
   const [calloutIconBlockId, setCalloutIconBlockId] = useState<string | null>(null);
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirm();
   const selectedBlockSet = new Set(selectedBlockIds);
   const activeSlashQuery = blocks.find((block) => block.id === slashBlockId)?.text;
 
@@ -429,7 +431,10 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       return;
     }
 
-    if (recordedCount > 0 && !window.confirm(`Excluir também ${recordedCount} ${recordedCount === 1 ? "trecho de áudio" : "trechos de áudio"} salvo(s) neste navegador? Exporte os arquivos antes, se quiser mantê-los.`)) return;
+    if (recordedCount > 0) {
+      const confirmed = await askConfirm({ title: "Excluir blocos de reunião", message: `Excluir também ${recordedCount} ${recordedCount === 1 ? "trecho de áudio" : "trechos de áudio"} salvo(s) neste navegador? Exporte os arquivos antes, se quiser mantê-los.`, confirmLabel: "Excluir tudo" });
+      if (!confirmed) return;
+    }
     if (recordedCount > 0) {
       try {
         await Promise.all(meetingIds.map((id) => deleteMeetingAudioForBlock(id)));
@@ -973,6 +978,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
 
   return (
     <div className="block-editor" onClick={() => { setMenuBlockId(null); setCalloutIconBlockId(null); }}>
+      {confirmDialog}
       {formatToolbar && (
         <div className="format-toolbar" role="toolbar" aria-label="Formatação do texto selecionado" style={{ left: formatToolbar.x, top: formatToolbar.y }} onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.preventDefault()}>
           <button type="button" title="Negrito (Ctrl+B)" aria-label="Negrito" onClick={() => applyRichCommand(formatToolbar.blockId, "bold")}><Bold size={14} /></button>

@@ -14,7 +14,7 @@ import type { BuiltinTemplate } from "./templates";
 import { readLibraryJson, supportsLibraryStore, writeLibraryJson } from "./libraryStore";
 import { COVER_STYLES, LEGACY_STORAGE_KEY, LIBRARY_STORAGE_KEY, archivePageTree, clonePages, createBlankPage, createWorkspace, importWorkspaceLibrary, loadWorkspaceLibrary, movePageAcrossWorkspaces, movePageWithinWorkspace, normalizeWorkspace, pageTreeIds, parseWorkspaceLibrary, purgePageTree, restorePageTree, trashPageTree, visiblePages } from "./workspaces";
 import type { PageTemplate, StoredWorkspace, WorkspaceLibrary } from "./workspaces";
-import { MovePageDialog, NewWorkspaceDialog, PageCollectionDialog, TemplateGallery, WorkspaceHome, WorkspaceSettingsDialog } from "./WorkspacePanels";
+import { MovePageDialog, NewWorkspaceDialog, PageCollectionDialog, TemplateGallery, WorkspaceHome, WorkspaceSettingsDialog, useConfirm } from "./WorkspacePanels";
 import "./App.css";
 
 const PAGE_ICONS = ["📄", "📝", "💡", "📊", "📚", "🎯", "🗂️", "🧭", "🚀", "🌱", "✨", "🧩", "📅", "🧠", "🔖", "🏠", "🎙️", "✅"];
@@ -85,6 +85,7 @@ function App() {
   const [movingPage, setMovingPage] = useState(false);
   const [panel, setPanel] = useState<"comments" | "history" | null>(null);
   const [toast, setToast] = useState("");
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirm();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchIndex, setSearchIndex] = useState(0);
@@ -287,7 +288,10 @@ function App() {
         setToast("Backup adicionado como novos workspaces. Os espaços anteriores foram preservados.");
       }
       closeMenus();
-    } catch (error) { setToast(error instanceof Error ? error.message : "Não foi possível importar este arquivo."); }
+    } catch (error) {
+      if (error instanceof SyntaxError) setToast(`Este arquivo não é um JSON válido: ${error.message}. Exporte um backup do Zotion (Exportar este workspace) para ver o formato esperado.`);
+      else setToast(error instanceof Error ? error.message : "Não foi possível importar este arquivo.");
+    }
   };
   const useBuiltin = (template: BuiltinTemplate) => addPage(template.build());
   const useCustom = (template: PageTemplate) => addPage({ ...clonePages([template.page])[0], title: template.name, parentId: null, teamspaceId: null });
@@ -324,7 +328,8 @@ function App() {
   const purgePage = async (id: string) => {
     try {
       const result = purgePageTree(workspace, id);
-      if (!window.confirm("Excluir definitivamente " + result.removed.length + " página(s), incluindo subpáginas, versões e gravações associadas? Esta ação não pode ser desfeita.")) return;
+      const confirmed = await askConfirm({ title: "Excluir definitivamente", message: `Excluir definitivamente ${result.removed.length} página(s), incluindo subpáginas, versões e gravações associadas? Esta ação não pode ser desfeita.`, confirmLabel: "Excluir definitivamente" });
+      if (!confirmed) return;
       await Promise.all(result.removed.flatMap((page) => [
         deletePageRevisions(workspace.id, page.id),
         ...page.blocks.filter((block) => block.type === "meeting").map((block) => deleteMeetingAudioForBlock(block.id)),
@@ -345,6 +350,27 @@ function App() {
     if (archived && library.workspaces.filter((item) => !item.archivedAt).length <= 1) return;
     setLibrary((current) => ({ ...current, activeWorkspaceId: archived && current.activeWorkspaceId === id ? current.workspaces.find((item) => item.id !== id && !item.archivedAt)!.id : current.activeWorkspaceId, workspaces: current.workspaces.map((item) => item.id === id ? { ...item, archivedAt: archived ? new Date().toISOString() : undefined } : item) }));
     if (id === workspace.id) { setView("home"); setPanel(null); }
+  };
+  const deleteWorkspace = async (id: string) => {
+    const target = library.workspaces.find((item) => item.id === id);
+    if (!target || !target.archivedAt || library.workspaces.length <= 1) return;
+    const confirmed = await askConfirm({ title: "Excluir workspace", message: `Excluir definitivamente “${target.workspaceName || "Sem nome"}” e todo o conteúdo (páginas, versões e gravações)? Esta ação não pode ser desfeita.`, confirmLabel: "Excluir definitivamente" });
+    if (!confirmed) return;
+    const remaining = library.workspaces.filter((item) => item.id !== id);
+    const nextActiveId = library.activeWorkspaceId !== id
+      ? library.activeWorkspaceId
+      : remaining.find((item) => !item.archivedAt)?.id ?? remaining[0]?.id ?? "";
+    setLibrary((current) => ({ ...current, activeWorkspaceId: nextActiveId, workspaces: current.workspaces.filter((item) => item.id !== id) }));
+    if (id === workspace.id) { setView("home"); setPanel(null); setDialog(null); closeMenus(); navigateHash(nextActiveId); }
+    setToast("Workspace arquivado excluído definitivamente.");
+  };
+  const deleteArea = async (id: string) => {
+    const area = workspace.teamspaces.find((item) => item.id === id);
+    if (!area || !area.archivedAt) return;
+    const confirmed = await askConfirm({ title: "Excluir área", message: `Excluir definitivamente a área “${area.name}”? As páginas da área ficarão em Páginas pessoais.`, confirmLabel: "Excluir área" });
+    if (!confirmed) return;
+    setWorkspace((current) => ({ ...current, teamspaces: current.teamspaces.filter((item) => item.id !== id), pages: current.pages.map((page) => page.teamspaceId === id ? { ...page, teamspaceId: null } : page) }));
+    setToast("Área excluída. As páginas dela ficaram em Páginas pessoais.");
   };
 
   useEffect(() => {
@@ -419,7 +445,8 @@ function App() {
           {backlinks.length > 0 && <div className="page-backlinks"><Link2 size={13} /><span>Referenciada em</span>{backlinks.map((page) => <button key={page.id} type="button" onClick={() => selectPage(page.id)}>{page.icon} {page.title || "Sem título"}</button>)}</div>}
         </div></main> : <main className="empty-workspace"><h1>Crie sua primeira página</h1><button className="workspace-primary-button" type="button" onClick={() => createPage("document", null)}><Plus size={15} /> Nova página</button></main>}
       </div>
-      {dialog === "settings" && <WorkspaceSettingsDialog library={library} workspace={workspace} onUpdate={(patch) => setWorkspace((current) => ({ ...current, ...patch }))} onUpdateProfile={(name) => setLibrary((current) => ({ ...current, profileName: name }))} onSwitch={switchWorkspace} onArchiveWorkspace={archiveWorkspace} onNewWorkspace={() => setDialog("newWorkspace")} onExport={exportWorkspace} onImport={() => importInputRef.current?.click()} onClose={() => setDialog(null)} />}
+      {dialog === "settings" && <WorkspaceSettingsDialog library={library} workspace={workspace} onUpdate={(patch) => setWorkspace((current) => ({ ...current, ...patch }))} onUpdateProfile={(name) => setLibrary((current) => ({ ...current, profileName: name }))} onSwitch={switchWorkspace} onArchiveWorkspace={archiveWorkspace} onDeleteWorkspace={deleteWorkspace} onDeleteArea={deleteArea} onNewWorkspace={() => setDialog("newWorkspace")} onExport={exportWorkspace} onImport={() => importInputRef.current?.click()} onClose={() => setDialog(null)} />}
+      {confirmDialog}
       {dialog === "newWorkspace" && <NewWorkspaceDialog onClose={() => setDialog(null)} onCreate={(name, examples) => { const added = createWorkspace(name, examples); setLibrary((current) => ({ ...current, activeWorkspaceId: added.id, workspaces: [...current.workspaces, added] })); setView("home"); setDialog(null); setPanel(null); navigateHash(added.id); }} />}
       {dialog === "templates" && <TemplateGallery workspace={workspace} onUseBuiltin={useBuiltin} onUseCustom={useCustom} onClose={() => setDialog(null)} />}
       {dialog === "move" && currentPage && <MovePageDialog library={library} workspace={workspace} page={currentPage} onMove={moveCurrentPage} onClose={() => setDialog(null)} />}

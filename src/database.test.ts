@@ -149,3 +149,54 @@ describe("normalizeStatus", () => {
     expect(normalizeStatus(42)).toBe("Not started");
   });
 });
+
+describe("G4 — rollup sobre rollup/fórmula e relações em fórmulas", () => {
+  const db3 = makePage("db3", {
+    rows: [
+      makeRow({ id: "x1", title: "X1", properties: { val: 10 } }),
+      makeRow({ id: "x2", title: "X2", properties: { val: 20 } }),
+    ],
+    databaseProperties: [{ id: "val", name: "Valor", type: "Number" }],
+  });
+  const db2Props: DatabaseProperty[] = [
+    { id: "qty", name: "Qtd", type: "Number" },
+    { id: "rel2", name: "Vínculos", type: "Relation", relationDatabaseId: "db3" },
+    { id: "qroll", name: "Soma Vínculos", type: "Rollup", rollupRelationPropertyId: "rel2", rollupTargetPropertyId: "val", rollupFunction: "Sum" },
+    { id: "double", name: "Dobro", type: "Formula", formulaExpression: 'prop("Qtd") * 2' },
+  ];
+  const db2 = makePage("db2b", {
+    rows: [
+      makeRow({ id: "r1", title: "A", properties: { rel2: ["x1", "x2"], qty: 3 } }),
+      makeRow({ id: "r2", title: "B", properties: { rel2: ["x2"], qty: 5 } }),
+    ],
+    databaseProperties: db2Props,
+  });
+  const mainProps: DatabaseProperty[] = [
+    { id: "rel", name: "Itens", type: "Relation", relationDatabaseId: "db2b" },
+    { id: "outer", name: "Soma Total", type: "Rollup", rollupRelationPropertyId: "rel", rollupTargetPropertyId: "qroll", rollupFunction: "Sum" },
+    { id: "outerF", name: "Soma dos Dobros", type: "Rollup", rollupRelationPropertyId: "rel", rollupTargetPropertyId: "double", rollupFunction: "Sum" },
+  ];
+  const row = makeRow({ properties: { rel: ["r1", "r2"] } });
+  const pages = [db2, db3];
+
+  it("soma um rollup da base relacionada (rollup sobre rollup)", () => {
+    expect(evaluateRollup(row, mainProps.find((p) => p.id === "outer")!, mainProps, pages)).toBe("50");
+  });
+
+  it("soma uma fórmula da base relacionada (rollup sobre fórmula)", () => {
+    expect(evaluateRollup(row, mainProps.find((p) => p.id === "outerF")!, mainProps, pages)).toBe("16");
+  });
+
+  it("resolve a relação como registros de linha nas fórmulas", () => {
+    const all = [...mainProps];
+    const evaluate = (expression: string) => {
+      const result = evaluateFormula(row, { id: "f", name: "F", type: "Formula", formulaExpression: expression }, all, pages);
+      expect(result).not.toHaveProperty("error");
+      return (result as { value: unknown }).value;
+    };
+    expect(evaluate('reduce(prop("Itens"), "Qtd", "sum")')).toBe(8);
+    expect(evaluate('map(prop("Itens"), "Nome")')).toEqual(["A", "B"]);
+    expect(evaluate('length(filter(prop("Itens"), "Qtd", ">", 4))')).toBe(1);
+    expect(evaluate('reduce(prop("Itens"), "Soma Vínculos", "max")')).toBe(30);
+  });
+});

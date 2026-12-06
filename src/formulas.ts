@@ -1,4 +1,5 @@
-export type FormulaValue = string | number | boolean | null | FormulaValue[];
+export interface FormulaRecord extends Record<string, FormulaValue> {}
+export type FormulaValue = string | number | boolean | null | FormulaValue[] | FormulaRecord;
 export type FormulaEvaluation = { value: FormulaValue } | { error: string };
 
 type Token = { kind: "number" | "string" | "identifier" | "symbol" | "eof"; value: string };
@@ -208,6 +209,103 @@ function isEmpty(value: FormulaValue): boolean {
   return value === null || value === "" || value === 0 || (Array.isArray(value) && value.length === 0);
 }
 
+function isRecord(value: FormulaValue): value is Record<string, FormulaValue> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function asList(value: FormulaValue, name: string): FormulaValue[] {
+  if (!Array.isArray(value)) throw new Error(`${name} precisa de uma lista (relação ou array).`);
+  return value;
+}
+
+/** Busca uma propriedade num registro de linha, sem diferenciar maiúsculas/acentos. */
+function recordField(record: Record<string, FormulaValue>, name: string): FormulaValue {
+  const normalized = name.toLocaleLowerCase("pt-BR");
+  for (const [key, fieldValue] of Object.entries(record)) if (key.toLocaleLowerCase("pt-BR") === normalized) return fieldValue;
+  return null;
+}
+
+function deepEqual(left: FormulaValue, right: FormulaValue): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** Mesma semântica dos operadores de comparação da linguagem (numérica com fallback textual). */
+function compareValues(left: FormulaValue, right: FormulaValue): number {
+  if (typeof left === "number" && typeof right === "number") return left - right;
+  if (typeof left === "string" && typeof right === "string") {
+    const asDates = [new Date(left), new Date(right)];
+    if (left && right && !Number.isNaN(asDates[0].getTime()) && !Number.isNaN(asDates[1].getTime()) && /^\d{4}-\d{2}-\d{2}/.test(left) && /^\d{4}-\d{2}-\d{2}/.test(right)) {
+      return asDates[0].getTime() - asDates[1].getTime();
+    }
+    return left.localeCompare(right, "en", { numeric: true });
+  }
+  return String(left ?? "").localeCompare(String(right ?? ""), "en", { numeric: true });
+}
+
+const FILTER_NEGATED = new Set(["is not", "não é", "!="]);
+const FILTER_CONTAINS = new Set(["contains", "contém"]);
+const FILTER_NOT_CONTAINS = new Set(["does not contain", "não contém"]);
+const FILTER_EMPTY = new Set(["is empty", "está vazio"]);
+const FILTER_NOT_EMPTY = new Set(["is not empty", "não está vazio"]);
+
+function valueMatches(item: FormulaValue, operator: string, expected: FormulaValue): boolean {
+  const op = operator.toLocaleLowerCase("pt-BR").trim();
+  if (op === "is" || op === "é" || op === "==") return deepEqual(item, expected);
+  if (FILTER_NEGATED.has(op)) return !deepEqual(item, expected);
+  if (FILTER_CONTAINS.has(op)) return typeof item === "string" ? item.toLocaleLowerCase("pt-BR").includes(String(expected ?? "").toLocaleLowerCase("pt-BR")) : Array.isArray(item) ? item.some((entry) => deepEqual(entry, expected)) : false;
+  if (FILTER_NOT_CONTAINS.has(op)) return !valueMatches(item, "contains", expected);
+  if (FILTER_EMPTY.has(op)) return isEmpty(item);
+  if (FILTER_NOT_EMPTY.has(op)) return !isEmpty(item);
+  const comparison = compareValues(item, expected);
+  if (op === ">" || op === "greater than" || op === "maior que") return comparison > 0;
+  if (op === ">=" || op === "greater or equal" || op === "maior ou igual") return comparison >= 0;
+  if (op === "<" || op === "less than" || op === "menor que") return comparison < 0;
+  if (op === "<=" || op === "less or equal" || op === "menor ou igual") return comparison <= 0;
+  throw new Error(`Operador de filtro não suportado: ${operator}`);
+}
+
+/** Aplica `target` a um item: propriedade do registro (linha de relação) ou função de 1 argumento. */
+function mapItem(item: FormulaValue, target: string): FormulaValue {
+  if (isRecord(item)) return recordField(item, target);
+  if (item === null) return null;
+  try {
+    return evaluateCall(target, [item]);
+  } catch {
+    throw new Error(`map: “${target}” não é uma propriedade do registro nem uma função suportada.`);
+  }
+}
+
+const REDUCE_FUNCTIONS = ["sum", "add", "average", "mean", "median", "min", "max", "count", "count unique", "first", "last", "join"];
+
+function reduceList(list: FormulaValue[], name: string): FormulaValue {
+  const key = name.toLocaleLowerCase("pt-BR").trim();
+  if (!REDUCE_FUNCTIONS.includes(key)) throw new Error(`reduce: função não suportada (${name}). Use sum, average, median, min, max, count, count unique, first, last ou join.`);
+  if (key === "count") return list.length;
+  if (key === "count unique") return [...new Set(list.map((item) => JSON.stringify(item)))].length;
+  if (key === "first") return list[0] ?? null;
+  if (key === "last") return list.at(-1) ?? null;
+  if (key === "join") return list.map((item) => item === null ? "" : String(item)).join(", ");
+  const numbers = list.filter((item): item is number => typeof item === "number");
+  if (key === "sum" || key === "add") return numbers.reduce((total, item) => total + item, 0);
+  if (key === "average" || key === "mean") return numbers.length ? numbers.reduce((total, item) => total + item, 0) / numbers.length : null;
+  if (key === "median") {
+    const sorted = [...numbers].sort((a, b) => a - b);
+    if (sorted.length === 0) return null;
+    const middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+  }
+  if (key === "min") return numbers.length ? Math.min(...numbers) : null;
+  return numbers.length ? Math.max(...numbers) : null;
+}
+
+function safeRegExp(pattern: string, flags = ""): RegExp {
+  try {
+    return new RegExp(pattern, flags);
+  } catch (error) {
+    throw new Error(`Expressão regular inválida: ${error instanceof Error ? error.message : "padrão não aceito"}`);
+  }
+}
+
 function flatten(values: FormulaValue[]): FormulaValue[] {
   return values.flatMap((value) => Array.isArray(value) ? flatten(value) : [value]);
 }
@@ -216,21 +314,27 @@ function numericArguments(values: FormulaValue[]): number[] {
   return flatten(values).filter((value) => value !== null).map((value) => asNumber(value));
 }
 
+/** Paridade: aceita unidades no singular ou no plural ("day" e "days"). */
+function normalizeDateUnit(unitValue: FormulaValue, label = "unidade"): string {
+  const unit = asString(unitValue, label).toLocaleLowerCase("en-US").trim();
+  return unit.length > 3 && unit.endsWith("s") ? unit.slice(0, -1) : unit;
+}
+
 function dateBetween(first: FormulaValue, second: FormulaValue, unitValue: FormulaValue): number {
   const firstDate = new Date(asString(first, "data"));
   const secondDate = new Date(asString(second, "data"));
   if (Number.isNaN(firstDate.getTime()) || Number.isNaN(secondDate.getTime())) throw new Error("dateBetween precisa de duas datas válidas.");
-  const unit = asString(unitValue, "unidade").toLocaleLowerCase("en-US");
+  const unit = normalizeDateUnit(unitValue);
   const milliseconds = firstDate.getTime() - secondDate.getTime();
   const days = milliseconds / 86_400_000;
-  if (unit === "minutes") return Math.trunc(milliseconds / 60_000);
-  if (unit === "hours") return Math.trunc(milliseconds / 3_600_000);
-  if (unit === "days") return Math.trunc(days);
-  if (unit === "weeks") return Math.trunc(days / 7);
+  if (unit === "minute") return Math.trunc(milliseconds / 60_000);
+  if (unit === "hour") return Math.trunc(milliseconds / 3_600_000);
+  if (unit === "day") return Math.trunc(days);
+  if (unit === "week") return Math.trunc(days / 7);
   const months = (firstDate.getUTCFullYear() - secondDate.getUTCFullYear()) * 12 + firstDate.getUTCMonth() - secondDate.getUTCMonth();
-  if (unit === "months") return months;
-  if (unit === "quarters") return Math.trunc(months / 3);
-  if (unit === "years") return Math.trunc(months / 12);
+  if (unit === "month") return months;
+  if (unit === "quarter") return Math.trunc(months / 3);
+  if (unit === "year") return Math.trunc(months / 12);
   throw new Error("Unidade de data não suportada.");
 }
 
@@ -277,7 +381,55 @@ function evaluateCall(name: string, values: FormulaValue[]): FormulaValue {
   }
   if (key === "replace") {
     if (values.length !== 3) throw new Error("replace precisa de três argumentos.");
+    return asString(values[0]).replace(safeRegExp(asString(values[1]), "g"), asString(values[2]));
+  }
+  if (key === "literalreplace" || key === "replacetext") {
+    if (values.length !== 3) throw new Error("literalReplace precisa de três argumentos.");
     return asString(values[0]).split(asString(values[1])).join(asString(values[2]));
+  }
+  if (key === "match") {
+    if (values.length !== 2) throw new Error("match precisa de um texto e um padrão.");
+    const match = asString(values[0]).match(safeRegExp(asString(values[1])));
+    return match ? (match[0] ?? null) : null;
+  }
+  if (key === "matchall") {
+    if (values.length !== 2) throw new Error("matchAll precisa de um texto e um padrão.");
+    return [...asString(values[0]).matchAll(safeRegExp(asString(values[1]), "g"))].map((match) => match[0]);
+  }
+  if (key === "test") {
+    if (values.length !== 2) throw new Error("test precisa de um texto e um padrão.");
+    return asString(values[0]).match(safeRegExp(asString(values[1]))) !== null;
+  }
+  if (key === "map") {
+    if (values.length !== 2) throw new Error("map precisa de uma lista e de uma propriedade ou função.");
+    return asList(values[0], "map").map((item) => mapItem(item, asString(values[1])));
+  }
+  if (key === "filter") {
+    if (values.length === 4) {
+      const list = asList(values[0], "filter");
+      const property = asString(values[1]);
+      const operator = asString(values[2]);
+      return list.filter((item) => isRecord(item) && valueMatches(recordField(item, property), operator, values[3]));
+    }
+    if (values.length === 3) {
+      const list = asList(values[0], "filter");
+      return list.filter((item) => valueMatches(item, asString(values[1]), values[2]));
+    }
+    throw new Error("filter precisa de (lista, propriedade, operador, valor) para relações ou (lista, operador, valor) para listas.");
+  }
+  if (key === "reduce") {
+    let list: FormulaValue[];
+    let functionName: string;
+    if (values.length === 2) {
+      list = asList(values[0], "reduce");
+      functionName = asString(values[1]);
+    } else if (values.length === 3) {
+      list = asList(values[0], "reduce").map((item) => (isRecord(item) ? recordField(item, asString(values[1])) : item));
+      functionName = asString(values[2]);
+    } else {
+      throw new Error("reduce precisa de (lista, função) ou (lista, propriedade, função).");
+    }
+    return reduceList(list, functionName);
   }
   if (key === "lower" || key === "lowercase") return asString(values[0] ?? null).toLocaleLowerCase("pt-BR");
   if (key === "upper" || key === "uppercase") return asString(values[0] ?? null).toLocaleUpperCase("pt-BR");
@@ -307,14 +459,14 @@ function evaluateCall(name: string, values: FormulaValue[]): FormulaValue {
     const date = new Date(asString(values[0], "data"));
     if (Number.isNaN(date.getTime())) throw new Error(`${name} precisa de uma data válida.`);
     const amount = asNumber(values[1]) * (key === "datesubtract" ? -1 : 1);
-    const unit = asString(values[2], "unidade").toLocaleLowerCase("en-US");
-    if (unit === "years") date.setUTCFullYear(date.getUTCFullYear() + amount);
-    else if (unit === "quarters") date.setUTCMonth(date.getUTCMonth() + amount * 3);
-    else if (unit === "months") date.setUTCMonth(date.getUTCMonth() + amount);
-    else if (unit === "weeks") date.setUTCDate(date.getUTCDate() + amount * 7);
-    else if (unit === "days") date.setUTCDate(date.getUTCDate() + amount);
-    else if (unit === "hours") date.setUTCHours(date.getUTCHours() + amount);
-    else if (unit === "minutes") date.setUTCMinutes(date.getUTCMinutes() + amount);
+    const unit = normalizeDateUnit(values[2]);
+    if (unit === "year") date.setUTCFullYear(date.getUTCFullYear() + amount);
+    else if (unit === "quarter") date.setUTCMonth(date.getUTCMonth() + amount * 3);
+    else if (unit === "month") date.setUTCMonth(date.getUTCMonth() + amount);
+    else if (unit === "week") date.setUTCDate(date.getUTCDate() + amount * 7);
+    else if (unit === "day") date.setUTCDate(date.getUTCDate() + amount);
+    else if (unit === "hour") date.setUTCHours(date.getUTCHours() + amount);
+    else if (unit === "minute") date.setUTCMinutes(date.getUTCMinutes() + amount);
     else throw new Error("Unidade de data não suportada.");
     return date.toISOString();
   }
@@ -468,6 +620,7 @@ export function evaluateFormula(expression: string, resolveProperty: (name: stri
 
 const SUPPORTED_FORMULA_FUNCTIONS = new Set([
   "and", "or", "not", "if", "ifs", "empty", "length", "format", "contains", "includes", "substring", "replace",
+  "literalreplace", "replacetext", "match", "matchall", "test", "map", "filter", "reduce",
   "lower", "lowercase", "upper", "uppercase", "trim", "split", "join", "first", "last", "at", "now", "dateadd",
   "datesubtract", "parsedate", "datebetween", "timestamp", "fromtimestamp", "formatdate", "add", "subtract", "minus",
   "multiply", "divide", "mod", "pow", "abs", "round", "ceil", "floor", "sqrt", "cbrt", "exp", "ln", "log10",
@@ -517,6 +670,10 @@ export function validateFormula(expression: string, propertyNames: string[]): st
 export function formatFormulaValue(value: FormulaValue): string {
   if (value === null) return "";
   if (Array.isArray(value)) return value.map(formatFormulaValue).join(", ");
+  if (isRecord(value)) {
+    const name = recordField(value, "Nome");
+    return typeof name === "string" && name ? name : JSON.stringify(value);
+  }
   if (typeof value === "boolean") return value ? "Sim" : "Não";
   if (typeof value === "number") return Number.isInteger(value) ? value.toLocaleString("pt-BR") : value.toLocaleString("pt-BR", { maximumFractionDigits: 4 });
   return value;

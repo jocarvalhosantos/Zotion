@@ -34,9 +34,10 @@ export function formatDateTime(value?: string): string {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
 }
 
-export function propertyValueText(value: DatabasePropertyValue, type: DatabasePropertyType): string {
+export function propertyValueText(value: DatabasePropertyValue | FormulaValue, type: DatabasePropertyType): string {
   if (value === null || value === "") return "";
-  if (Array.isArray(value)) return value.join(", ");
+  if (Array.isArray(value)) return value.map((item) => propertyValueText(item, type)).join(", ");
+  if (typeof value === "object") return formatFormulaValue(value);
   if (typeof value === "boolean") return value ? "Sim" : "Não";
   if (typeof value === "number") return value.toLocaleString("pt-BR");
   if (type === "Date") return formatDate(value);
@@ -58,7 +59,7 @@ export function getRowValue(row: DatabaseRow, property: DatabaseProperty): Datab
   return row.properties?.[property.id] ?? null;
 }
 
-export function isEmptyValue(value: DatabasePropertyValue): boolean {
+export function isEmptyValue(value: DatabasePropertyValue | FormulaValue): boolean {
   return value === null || value === "" || (Array.isArray(value) && value.length === 0);
 }
 
@@ -81,10 +82,26 @@ export function isNumericProperty(property: DatabaseProperty): boolean {
 }
 
 function rollupTargetProperties(targetPage: Page): DatabaseProperty[] {
+  // Rollup e Fórmula podem ser alvo (rollup sobre rollup/fórmula); relação não.
   return [
     ...BUILTIN_DATABASE_PROPERTIES,
-    ...(targetPage.databaseProperties ?? []).filter((candidate) => candidate.type !== "Relation" && candidate.type !== "Rollup" && candidate.type !== "Formula"),
+    ...(targetPage.databaseProperties ?? []).filter((candidate) => candidate.type !== "Relation"),
   ];
+}
+
+/** Valor bruto (número ou texto) de uma propriedade alvo do rollup na linha vinculada. */
+function rollupTargetValue(linkedRow: DatabaseRow, targetProperty: DatabaseProperty, targetPage: Page, allPages: Page[]): FormulaValue {
+  const targetProperties = [...BUILTIN_DATABASE_PROPERTIES, ...(targetPage.databaseProperties ?? [])];
+  if (targetProperty.type === "Rollup") {
+    const nested = evaluateRollup(linkedRow, targetProperty, targetProperties, allPages);
+    return parseLocaleNumber(nested);
+  }
+  if (targetProperty.type === "Formula") {
+    const result = evaluateFormula(linkedRow, targetProperty, targetProperties, allPages);
+    if ("error" in result) return null;
+    return result.value;
+  }
+  return getRowValue(linkedRow, targetProperty);
 }
 
 /** Calcula o valor exibido de um rollup a partir das linhas vinculadas da base relacionada. */
@@ -101,11 +118,11 @@ export function evaluateRollup(row: DatabaseRow, property: DatabaseProperty, pro
 
   const targetProperty = rollupTargetProperties(targetPage).find((candidate) => candidate.id === property.rollupTargetPropertyId);
   if (!targetProperty) return "";
-  const values = linkedRows.map((linkedRow) => getRowValue(linkedRow, targetProperty));
+  const values = linkedRows.map((linkedRow) => rollupTargetValue(linkedRow, targetProperty, targetPage, allPages));
   const populatedValues = values.filter((value) => !isEmptyValue(value));
   const flattenedValues = populatedValues.flatMap((value) => Array.isArray(value) ? value : value === null ? [] : [value]);
   const uniqueValues = [...new Map(flattenedValues.map((value) => [`${typeof value}:${String(value)}`, value])).values()];
-  const displayValues = (items: Array<string | number | boolean>) => items.map((value) => propertyValueText(value, targetProperty.type)).join(", ");
+  const displayValues = (items: FormulaValue[]) => items.map((value) => propertyValueText(value, targetProperty.type)).join(", ");
   const numericValues = populatedValues.filter((value): value is number => typeof value === "number");
   const sortedNumbers = [...numericValues].sort((a, b) => a - b);
   const dateValues = populatedValues.filter((value): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value)));
@@ -140,7 +157,32 @@ export function evaluateRollup(row: DatabaseRow, property: DatabaseProperty, pro
   return "";
 }
 
-/** Avalia a fórmula de uma propriedade para uma linha, resolvendo referências a outras propriedades (inclui rollups). */
+/** Converte uma linha da base relacionada em um registro com as propriedades nomeadas (para map/filter/reduce). */
+function linkedRowRecord(linkedRow: DatabaseRow, targetProperties: DatabaseProperty[], allPages: Page[]): Record<string, FormulaValue> {
+  const record: Record<string, FormulaValue> = {};
+  for (const property of targetProperties) {
+    if (property.type === "Relation") continue;
+    if (property.type === "Rollup") {
+      const value = evaluateRollup(linkedRow, property, targetProperties, allPages);
+      if (ROLLUP_NUMERIC_FUNCTIONS.includes(property.rollupFunction ?? "Count all")) {
+        const number = parseLocaleNumber(value);
+        record[property.name] = Number.isNaN(number) ? null : number;
+      } else {
+        record[property.name] = value || null;
+      }
+      continue;
+    }
+    if (property.type === "Formula") {
+      const result = evaluateFormula(linkedRow, property, targetProperties, allPages);
+      record[property.name] = "error" in result ? null : result.value;
+      continue;
+    }
+    record[property.name] = getRowValue(linkedRow, property);
+  }
+  return record;
+}
+
+/** Avalia a fórmula de uma propriedade para uma linha, resolvendo referências a outras propriedades (inclui rollups e relações como registros). */
 export function evaluateFormula(row: DatabaseRow, property: DatabaseProperty, properties: DatabaseProperty[], allPages: Page[], stack: string[] = []): FormulaEvaluation {
   if (stack.includes(property.id)) return { error: "Dependência circular entre fórmulas." };
   if (!property.formulaExpression?.trim()) return { value: null };
@@ -161,6 +203,14 @@ export function evaluateFormula(row: DatabaseRow, property: DatabaseProperty, pr
       }
       return value;
     }
+    if (target.type === "Relation") {
+      const targetPage = allPages.find((candidate) => candidate.id === target.relationDatabaseId && candidate.kind === "database");
+      const rawValue = getRowValue(row, target);
+      const linkedIds = Array.isArray(rawValue) ? rawValue : typeof rawValue === "string" ? [rawValue] : [];
+      const linkedRows = (targetPage?.rows ?? []).filter((linkedRow) => linkedIds.includes(linkedRow.id));
+      const targetProperties = [...BUILTIN_DATABASE_PROPERTIES, ...((targetPage?.databaseProperties) ?? [])];
+      return linkedRows.map((linkedRow) => linkedRowRecord(linkedRow, targetProperties, allPages));
+    }
     return getRowValue(row, target);
   });
 }
@@ -177,6 +227,7 @@ export function formulaToDatabaseValue(value: FormulaValue): DatabasePropertyVal
     addValues(value);
     return flattened.map((item) => formatFormulaValue(item));
   }
+  if (typeof value === "object" && value !== null) return formatFormulaValue(value);
   return value;
 }
 

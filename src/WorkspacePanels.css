@@ -134,8 +134,8 @@
 .page-outline button:hover { color: var(--accent); }
 .page-backlinks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 24px 0 0; padding-top: 13px; border-top: 1px solid var(--border); color: var(--muted); font-size: 10px; }
 .page-backlinks button { padding: 4px 7px; border-radius: 4px; background: var(--surface-soft); color: var(--text-soft); font-size: 10px; }
-.app-toast { position: fixed; z-index: 150; left: 50%; bottom: 25px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; max-width: min(620px,90vw); padding: 12px 15px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); box-shadow: var(--shadow); color: var(--text-soft); font-size: 12px; line-height: 1.5; }
-.app-toast button { flex: 0 0 auto; color: var(--muted); }
+.app-toast { position: fixed; z-index: 150; left: 50%; bottom: 25px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; max-width: min(620px,90vw); padding: 12px 15px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); box-shadow: var(--shadow); color: var(--text-soft); font-size: 12px; line-height: 1.5; pointer-events: none; }
+.app-toast button { flex: 0 0 auto; color: var(--muted); pointer-events: auto; }
 .app-recovery { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; gap: 15px; padding: 40px; color: var(--text); }
 .app-recovery h1 { margin: 0; font-size: 24px; }
 .app-recovery p { max-width: 600px; color: var(--muted); font-size: 13px; line-height: 1.6; text-align: center; }
@@ -172,3 +172,6 @@
   .workspace-template-card { padding: 11px; }
   .page-state-banner { align-items: flex-start; flex-direction: column; }
 }
+.workspace-confirm { display: flex; flex-direction: column; gap: 16px; }
+.workspace-confirm-message { margin: 0; color: var(--text-soft); font-size: 13px; line-height: 1.6; }
+.workspace-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }

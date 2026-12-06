@@ -127,6 +127,79 @@ describe("validateFormula", () => {
   });
 });
 
+describe("G4 — listas: map, filter e reduce", () => {
+  const records = [
+    { Nome: "A", Qtd: 3, Prazo: "2026-02-01" },
+    { Nome: "B", Qtd: 5, Prazo: null },
+    { Nome: "C", Qtd: 7, Prazo: "2026-03-01" },
+  ];
+  const resolve = (name: string) => (name === "Relação" ? records : null);
+
+  it("map extrai uma propriedade de cada registro da relação", () => {
+    expect(value('map(prop("Relação"), "Qtd")', resolve)).toEqual([3, 5, 7]);
+    expect(value('map(prop("Relação"), "Nome")', resolve)).toEqual(["A", "B", "C"]);
+  });
+
+  it("filter com propriedade, operador e valor mantém os registros que batem", () => {
+    expect(value('length(filter(prop("Relação"), "Qtd", ">", 4))', resolve)).toBe(2);
+    expect((value('filter(prop("Relação"), "Nome", "is", "B")', resolve) as FormulaValue[]).map((item) => (item as Record<string, FormulaValue>).Nome)).toEqual(["B"]);
+    expect(value('length(filter(prop("Relação"), "Prazo", "is not empty", ""))', resolve)).toBe(2);
+    expect(value('length(filter(prop("Relação"), "Nome", "contains", "b"))', resolve)).toBe(1);
+  });
+
+  it("filter sem propriedade filtra listas de valores", () => {
+    expect(value('filter([1, 2, 3, 4], ">=", 2)', resolve)).toEqual([2, 3, 4]);
+  });
+
+  it("reduce agrega a lista (com ou sem propriedade)", () => {
+    expect(value('reduce(prop("Relação"), "Qtd", "sum")', resolve)).toBe(15);
+    expect(value('reduce(prop("Relação"), "Qtd", "average")', resolve)).toBe(5);
+    expect(value('reduce(prop("Relação"), "Qtd", "max")', resolve)).toBe(7);
+    expect(value('reduce([2, 4, 6], "median")', resolve)).toBe(4);
+    expect(value('reduce(prop("Relação"), "Nome", "join")', resolve)).toBe("A, B, C");
+    expect(() => value('reduce(prop("Relação"), "Qtd", "whats")', resolve)).toThrow(/não suportada/);
+  });
+
+  it("mostra erro claro para alvo inválido no map", () => {
+    expect(errorOf('map([1, 2], "nãoExiste")', resolve)).toMatch(/não é uma propriedade/);
+  });
+});
+
+describe("G4 — regex: match, matchAll, test e replace", () => {
+  it("test e match aplicam o padrão", () => {
+    expect(value('test("pedido 123", "\\\\d+")')).toBe(true);
+    expect(value('test("pedido abc", "\\\\d+")')).toBe(false);
+    expect(value('match("pedido 123 e 456", "\\\\d+")')).toBe("123");
+    expect(value('match("sem número", "\\\\d+")')).toBeNull();
+  });
+
+  it("matchAll devolve todas as ocorrências", () => {
+    expect(value('matchAll("a1b22c333", "\\\\d+")')).toEqual(["1", "22", "333"]);
+  });
+
+  it("replace usa regex e literalReplace preserva pontos", () => {
+    expect(value('replace("a-b-c", "-", "/")')).toBe("a/b/c");
+    expect(value('literalReplace("1.2.3", ".", "x")')).toBe("1x2x3");
+    expect(value('replace("aa a", "a+", "B")')).toBe("B B");
+  });
+
+  it("mostra erro claro para regex inválida", () => {
+    expect(errorOf('test("x", "[" )')).toMatch(/Expressão regular inválida/);
+  });
+});
+
+describe("G4 — paridade de unidades de data (singular/plural)", () => {
+  it("aceita unidades no singular e no plural", () => {
+    expect(value('dateBetween("2026-01-10", "2026-01-01", "day")')).toBe(9);
+    expect(value('dateBetween("2026-01-10", "2026-01-01", "days")')).toBe(9);
+    expect(value('dateBetween("2026-01-01", "2025-01-01", "year")')).toBe(1);
+    const added = value('dateadd("2026-01-15", 1, "month")') as string;
+    expect(added.startsWith("2026-02-15")).toBe(true);
+    const subtracted = value('datesubtract("2026-01-31", 1, "day")') as string;
+    expect(subtracted.startsWith("2026-01-30")).toBe(true);
+  });
+});
+
 describe("formatFormulaValue", () => {
   it("formata valores para exibição", () => {
     expect(formatFormulaValue(null)).toBe("");
