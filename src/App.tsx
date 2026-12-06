@@ -116,6 +116,7 @@ function App() {
         const idbJson = await readLibraryJson();
         if (cancelled) return;
         if (idbJson) {
+          lastPersistedJsonRef.current = idbJson;
           try {
             const fromStore = parseWorkspaceLibrary(idbJson);
             setLibrary(fromStore);
@@ -136,6 +137,8 @@ function App() {
   const syncChannelRef = useRef<BroadcastChannel | null>(null);
   // Salvar logo após um recarregamento de sync não deve re-anunciar (evita eco entre abas).
   const syncReloadPendingRef = useRef(false);
+  // Última JSON já gravada/anunciada. Re-salvar a mesma string é no-op: sem escrita nem anúncio.
+  const lastPersistedJsonRef = useRef<string | null>(null);
 
   // Multi-abas (#1a): quem salva posta uma mensagem; as outras abas recarregam
   // do IndexedDB (last-write-wins por biblioteca — ver docs/re-sync-notion.md).
@@ -166,9 +169,13 @@ function App() {
     if (loadError || !hydrated) return;
     const timer = window.setTimeout(() => {
       const json = JSON.stringify(library);
+      // Sem mudanças reais desde o último salvamento: não regrava, não anuncia,
+      // não toca o toast de outra aba (ex.: primeira gravação de uma aba recém-aberta).
+      if (lastPersistedJsonRef.current !== null && json === lastPersistedJsonRef.current) return;
       void (async () => {
         try {
           await writeLibraryJson(json);
+          lastPersistedJsonRef.current = json;
           setPersistedLibrary(library);
           setSaveFailed(false);
           if (syncReloadPendingRef.current) syncReloadPendingRef.current = false;
@@ -190,8 +197,11 @@ function App() {
     const flush = () => {
       if (loadError || !hydratedRef.current) return;
       const json = JSON.stringify(libraryRef.current);
+      // Estado idêntico ao último gravado: fechar a aba não deve sobrescrever
+      // mudanças feitas por outra aba nem disparar sync desnecessário.
+      if (lastPersistedJsonRef.current !== null && json === lastPersistedJsonRef.current) return;
       try { window.localStorage.setItem(LIBRARY_STORAGE_KEY, json); } catch { /* Cache melhor esforço. */ }
-      void writeLibraryJson(json).then(announceLibrarySave).catch(() => {});
+      void writeLibraryJson(json).then(() => { lastPersistedJsonRef.current = json; announceLibrarySave(); }).catch(() => {});
     };
     window.addEventListener("pagehide", flush);
     return () => window.removeEventListener("pagehide", flush);
