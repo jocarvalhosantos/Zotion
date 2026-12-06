@@ -35,9 +35,15 @@ function blockToMarkdown(block: ContentBlock, number: number): string {
     case "quote": return quote(block.text);
     case "callout": return quote(`${block.calloutIcon ?? "💡"} ${block.text}`);
     case "toc": return "";
-    case "code": return fencedCode(block.text);
+    case "code": return block.language && block.language !== "plaintext" ? `\`\`\`${block.language}\n${block.text}\n\`\`\`` : fencedCode(block.text);
     case "divider": return "---";
     case "toggle": return `**${inline(block.text || "Detalhes")}**${block.details ? `\n\n${quote(block.details)}` : ""}`;
+    case "equation": return block.equation?.trim() ? `$$\n${block.equation}\n$$` : "";
+    case "embed": return block.url?.trim() ? `[${inline(block.text || block.url)}](${destination(block.url.trim())})` : inline(block.text);
+    case "table": {
+      const source = (block.tableMarkdown ?? block.text ?? "").trim();
+      return source || "";
+    }
     case "image": {
       const source = block.imageData || block.url;
       const caption = block.caption || block.text || "Imagem";

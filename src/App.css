@@ -748,3 +748,66 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .database-table-scroll.is-virtual { max-height: calc(100vh - 260px); overflow-y: auto; }
 .database-table .virtual-spacer-row td { padding: 0 !important; border: 0 !important; }
 .database-table .virtual-spacer-row:hover td { background: transparent; }
+
+
+/* ===== Sprint 2 G3: drag & drop de blocos (dnd-kit) ===== */
+.block-sortable { position: relative; }
+.block-sortable.is-dragging { z-index: 40; }
+.block-sortable.is-dragging .block-row { opacity: .45; box-shadow: var(--shadow); border-radius: 6px; }
+.block-handle .drag-glyph { font-size: 11px; line-height: 1; letter-spacing: .5px; }
+
+/* ===== Sprint 2 G3: bloco de código (highlight.js) ===== */
+.editor-code-block { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.editor-code-header { display: flex; align-items: center; gap: 8px; padding: 5px 9px; background: #23232b; border-bottom: 1px solid rgba(255, 255, 255, .08); }
+.editor-code-dots { display: inline-flex; gap: 4px; }
+.editor-code-dots i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #ff5f57; }
+.editor-code-dots i:nth-child(2) { background: #febc2e; }
+.editor-code-dots i:nth-child(3) { background: #28c840; }
+.editor-code-language-label { font-size: 10px; color: rgba(255, 255, 255, .55); }
+.editor-code-language { font-size: 11px; color: #e6e6ea; background: rgba(255, 255, 255, .08); border: 1px solid rgba(255, 255, 255, .15); border-radius: 5px; padding: 2px 6px; }
+.editor-code-overlay { position: relative; background: #1e1e24; }
+.editor-code-highlight, .editor-code-input { margin: 0; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55; white-space: pre; overflow-wrap: normal; }
+.editor-code-highlight { position: absolute; inset: 0; overflow: hidden; pointer-events: none; color: #dcdce4; }
+.editor-code-highlight code { font-family: inherit; background: none; }
+.editor-code-input { position: relative; display: block; width: 100%; resize: none; border: 0; outline: none; background: transparent; color: transparent; caret-color: #fff; overflow: auto; }
+.editor-code-input::selection { background: rgba(120, 118, 255, .45); }
+
+/* ===== Sprint 2 G3: equação (KaTeX) ===== */
+.editor-equation-block { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--surface-soft); }
+.editor-equation-render { display: flex; justify-content: center; min-height: 34px; cursor: text; border-radius: 6px; overflow-x: auto; }
+.editor-equation-render:hover { background: var(--hover); }
+.editor-equation-render .katex-display { margin: 0; }
+.editor-equation-input { width: 100%; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; padding: 6px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); }
+.editor-equation-actions { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+.editor-equation-hint { font-size: 10px; color: var(--muted); }
+.editor-equation-actions button { font-size: 10px; padding: 2px 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text-soft); cursor: pointer; }
+.editor-equation-actions button:hover { background: var(--hover); }
+
+/* ===== Sprint 2 G3: embeds (YouTube, Figma, mapas) ===== */
+.editor-embed-block { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.editor-embed-url-row { padding: 6px; }
+.editor-embed-url { width: 100%; font-size: 11px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-soft); color: var(--text); }
+.editor-embed-frame { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; background: #000; }
+.editor-embed-placeholder { display: grid; gap: 3px; padding: 18px 12px; text-align: center; color: var(--muted); }
+.editor-embed-placeholder strong { color: var(--text-soft); font-size: 13px; }
+.editor-embed-placeholder span { font-size: 11px; }
+.editor-embed-fallback { display: block; padding: 10px 12px; color: var(--text); background: var(--surface-soft); }
+.editor-embed-fallback-title { display: block; font-size: 12px; font-weight: 600; color: var(--accent); }
+.editor-embed-fallback-url { display: block; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.editor-embed-fallback-hint { display: block; margin-top: 6px; font-size: 10px; color: var(--muted); }
+
+/* ===== Sprint 2 G3: tabela em Markdown inline ===== */
+.editor-table-block { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--surface-soft); }
+.editor-table-input { width: 100%; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; padding: 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); }
+.editor-table-wrap { overflow-x: auto; }
+.editor-table-preview { width: 100%; border-collapse: collapse; font-size: 12px; }
+.editor-table-preview th, .editor-table-preview td { border: 1px solid var(--border); padding: 5px 8px; text-align: left; color: var(--text-soft); }
+.editor-table-preview th { background: var(--surface); color: var(--text); }
+.editor-table-actions { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+.editor-table-actions button { font-size: 10px; padding: 2px 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text-soft); cursor: pointer; }
+.editor-table-actions button:hover { background: var(--hover); }
+
+/* ===== Sprint 2 G3: seletor de ícone do callout (mais ícones + reset) ===== */
+.callout-icon-picker { grid-template-columns: repeat(9, 26px); }
+.callout-icon-picker-reset { display: contents; }
+.callout-icon-picker-reset button { border: 1px dashed var(--border-strong); color: var(--muted); }

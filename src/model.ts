@@ -15,7 +15,10 @@ export type BlockType =
   | "bookmark"
   | "pageLink"
   | "divider"
-  | "toc";
+  | "toc"
+  | "equation"
+  | "embed"
+  | "table";
 
 export interface MeetingActionItem {
   id: string;
@@ -50,6 +53,12 @@ export interface ContentBlock {
   targetPageId?: string;
   color?: string;
   background?: string;
+  /** Linguagem de realce do bloco de código (highlight.js). */
+  language?: string;
+  /** Fonte LaTeX do bloco de equação (KaTeX). */
+  equation?: string;
+  /** Conteúdo Markdown do bloco de tabela. */
+  tableMarkdown?: string;
 }
 
 export type TaskStatus = "Not started" | "In progress" | "Done";

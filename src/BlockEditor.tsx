@@ -1,12 +1,18 @@
-import { createElement, useCallback, useEffect, useRef, useState } from "react";
-import type { ClipboardEvent, CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
-import { ArrowDown, ArrowUp, Bold, Code, Copy, GripVertical, Italic, Link2, Plus, Trash2, Unlink, X } from "lucide-react";
+import { createContext, createElement, useContext, useCallback, useEffect, useRef, useState } from "react";
+import type { ClipboardEvent, CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { ArrowDown, ArrowUp, Bold, Code, Copy, Italic, Link2, Plus, Trash2, Unlink, X } from "lucide-react";
+import { DndContext, PointerSensor, KeyboardSensor, closestCenter, useSensor, useSensors } from "@dnd-kit/core";
+import type { DragEndEvent } from "@dnd-kit/core";
+import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS as DndCSS } from "@dnd-kit/utilities";
+import type { DraggableAttributes } from "@dnd-kit/core";
 import { makeId } from "./model";
 import type { ContentBlock, BlockType, Page } from "./model";
 import { createEmptyMeetingData } from "./model";
 import { MeetingNotesBlock } from "./MeetingNotesBlock";
 import { deleteMeetingAudioForBlock, listMeetingAudioSegments } from "./meetingAudioStore";
 import { BlockColorMenu, BookmarkBlock, ImageBlock, PageLinkBlock, ToggleBlock } from "./EditorExtensions";
+import { CodeBlock, EmbedBlock, EquationBlock, TableBlock, DEFAULT_TABLE_MARKDOWN } from "./AdvancedBlocks";
 import { loadRichCopy, saveRichCopy } from "./richClipboardStore";
 
 interface BlockEditorProps {
@@ -34,7 +40,10 @@ const COMMANDS: BlockCommand[] = [
   { label: "Lista recolhível", shortcut: "toggle", description: "Organize detalhes que podem ser expandidos ou recolhidos.", type: "toggle" },
   { label: "Citação", shortcut: "quote", description: "Adicione uma citação ou destaque.", type: "quote" },
   { label: "Destaque", shortcut: "callout", description: "Realce uma anotação útil.", type: "callout" },
-  { label: "Código", shortcut: "code", description: "Adicione um bloco de código.", type: "code" },
+  { label: "Código", shortcut: "code", description: "Adicione um bloco de código com realce sintático.", type: "code" },
+  { label: "Equação", shortcut: "equation", description: "Escreva matemática em LaTeX (KaTeX).", type: "equation" },
+  { label: "Embed", shortcut: "embed", description: "Incorpore vídeos do YouTube, Figma e mapas do Google.", type: "embed" },
+  { label: "Tabela", shortcut: "table", description: "Tabela em Markdown inline com preview.", type: "table" },
   { label: "Gravação de reunião", shortcut: "meet", description: "Prepare a pauta, grave o microfone e registre ações localmente.", type: "meeting" },
   { label: "Imagem", shortcut: "image", description: "Envie uma imagem local de até 20 MB e adicione uma legenda.", type: "image" },
   { label: "Favorito da web", shortcut: "bookmark", description: "Guarde um endereço da web em um cartão.", type: "bookmark" },
@@ -46,7 +55,7 @@ const COMMANDS: BlockCommand[] = [
 const richBlockClipboard = new Map<string, ContentBlock[]>();
 const BLOCK_COLOR_IDS = new Set(["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"]);
 const RICH_TEXT_TYPES = new Set<BlockType>(["paragraph", "heading1", "heading2", "heading3", "bulleted", "numbered", "todo", "quote", "callout"]);
-const CALLOUT_ICONS = ["💡", "⚠️", "❗", "ℹ️", "✅", "❌", "📌", "🚨", "🎯", "⭐", "🔥", "🧠", "📝", "📊", "📅", "🔒", "🚧", "🏆", "🎉", "🌱", "🧪", "💬", "➕", "🔖"];
+const CALLOUT_ICONS = ["💡", "⚠️", "❗", "ℹ️", "✅", "❌", "📌", "🚨", "🎯", "⭐", "🔥", "🧠", "📝", "📊", "📅", "🔒", "🚧", "🏆", "🎉", "🌱", "🧪", "💬", "➕", "🔖", "💭", "🤔", "🙌", "👀", "❤️", "💚", "⚡", "🎨", "🛠️", "🧭", "📎", "🔗", "🕐", "📈", "🧩", "🗂️", "🧮", "📐", "🏠", "🌍", "🔍", "☕", "🚀", "📣", "🪄", "🍀", "🌊", "🎬", "📚"];
 
 function isBlockColor(value: string | undefined): boolean {
   return Boolean(value && BLOCK_COLOR_IDS.has(value));
@@ -196,6 +205,46 @@ function normalizeCommandSearch(value: string): string {
   return value.toLocaleLowerCase("pt-BR").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 }
 
+// ---------------------------------------------------------------------------
+// Drag & drop de blocos (dnd-kit)
+
+interface DragHandleValue {
+  attributes: DraggableAttributes;
+  listeners: Record<string, unknown> | undefined;
+}
+
+const DragHandleContext = createContext<DragHandleValue | null>(null);
+
+/** Wrapper de linha sortable: aplica transform/transition do dnd-kit e expõe o handle via contexto. */
+function SortableBlockRow({ id, children }: { id: string; children: ReactNode }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <DragHandleContext.Provider value={{ attributes, listeners }}>
+      <div ref={setNodeRef} data-sortable-block={id} className={`block-sortable${isDragging ? " is-dragging" : ""}`} style={{ transform: DndCSS.Transform.toString(transform), transition }}>
+        {children}
+      </div>
+    </DragHandleContext.Provider>
+  );
+}
+
+/** Alça ⋮≡ que aparece no hover: arrasta o bloco; clique simples abre o menu de ações. */
+function BlockHandle({ onOpen }: { onOpen: () => void }) {
+  const handle = useContext(DragHandleContext);
+  return (
+    <button
+      className="block-handle"
+      type="button"
+      aria-label="Arrastar para reordenar ou abrir ações do bloco"
+      title="Arrastar para reordenar · clique para ações"
+      {...(handle?.attributes ?? {})}
+      {...(handle?.listeners ?? {})}
+      onClick={(event) => { event.stopPropagation(); onOpen(); }}
+    >
+      <span className="drag-glyph" aria-hidden="true">⋮≡</span>
+    </button>
+  );
+}
+
 function markdownShortcutType(text: string): BlockType | undefined {
   if (text === "### ") return "heading3";
   if (text === "## ") return "heading2";
@@ -208,6 +257,7 @@ function markdownShortcutType(text: string): BlockType | undefined {
   if (text === '" ') return "quote";
   if (text === "> ") return "toggle";
   if (text === "---") return "divider";
+  if (text === "$$") return "equation";
   return undefined;
 }
 
@@ -467,7 +517,14 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
   };
 
   const applyCommand = (blockId: string, command: BlockCommand) => {
-    updateBlock(blockId, { type: command.type, text: "", rich: undefined, checked: false, meeting: command.type === "meeting" ? createEmptyMeetingData() : undefined, details: undefined, imageData: undefined, caption: undefined, url: undefined, targetPageId: undefined });
+    updateBlock(blockId, {
+      type: command.type, text: "", rich: undefined, checked: false,
+      meeting: command.type === "meeting" ? createEmptyMeetingData() : undefined,
+      details: undefined, imageData: undefined, caption: undefined, url: undefined, targetPageId: undefined,
+      equation: command.type === "equation" ? "" : undefined,
+      tableMarkdown: command.type === "table" ? DEFAULT_TABLE_MARKDOWN : undefined,
+      language: command.type === "code" ? "plaintext" : undefined,
+    });
     setSlashBlockId(null);
     setSlashIndex(0);
     setMenuBlockId(null);
@@ -899,8 +956,23 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     return positions;
   }, []);
 
+  // Drag & drop de blocos (handle ⋮≡ na gutter).
+  const dndSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const onDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const from = blocks.findIndex((item) => item.id === active.id);
+    const to = blocks.findIndex((item) => item.id === over.id);
+    if (from < 0 || to < 0) return;
+    onChange(arrayMove(blocks, from, to));
+  };
+  const sortableBlockIds = blocks.map((block) => block.id);
+
   return (
-    <div className="block-editor" onClick={() => setMenuBlockId(null)}>
+    <div className="block-editor" onClick={() => { setMenuBlockId(null); setCalloutIconBlockId(null); }}>
       {formatToolbar && (
         <div className="format-toolbar" role="toolbar" aria-label="Formatação do texto selecionado" style={{ left: formatToolbar.x, top: formatToolbar.y }} onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.preventDefault()}>
           <button type="button" title="Negrito (Ctrl+B)" aria-label="Negrito" onClick={() => applyRichCommand(formatToolbar.blockId, "bold")}><Bold size={14} /></button>
@@ -923,35 +995,35 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
           <span>Shift + clique seleciona um intervalo · Agrupar exige blocos contíguos · Ctrl + D duplica · Delete exclui</span>
         </div>
       )}
-      {blocks.map((block, index) => {
-        const groupClassName = block.groupId
-          ? ` is-block-grouped${index === 0 || blocks[index - 1].groupId !== block.groupId ? " is-block-group-start" : ""}${index === blocks.length - 1 || blocks[index + 1].groupId !== block.groupId ? " is-block-group-end" : ""}`
-          : "";
-        const query = block.text.startsWith("/") ? normalizeCommandSearch(block.text.slice(1).trim()) : "";
-        const matches = query
-          ? COMMANDS.filter((command) => normalizeCommandSearch(`${command.label} ${command.shortcut} ${command.type}`).includes(query))
-          : COMMANDS;
-        const slashMenuOpen = slashBlockId === block.id;
-        const showSlashMenu = slashMenuOpen && matches.length > 0;
+      <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+        <SortableContext items={sortableBlockIds} strategy={verticalListSortingStrategy}>
+        {blocks.map((block, index) => {
+          const groupClassName = block.groupId
+            ? ` is-block-grouped${index === 0 || blocks[index - 1].groupId !== block.groupId ? " is-block-group-start" : ""}${index === blocks.length - 1 || blocks[index + 1].groupId !== block.groupId ? " is-block-group-end" : ""}`
+            : "";
+          const query = block.text.startsWith("/") ? normalizeCommandSearch(block.text.slice(1).trim()) : "";
+          const matches = query
+            ? COMMANDS.filter((command) => normalizeCommandSearch(`${command.label} ${command.shortcut} ${command.type}`).includes(query))
+            : COMMANDS;
+          const slashMenuOpen = slashBlockId === block.id;
+          const showSlashMenu = slashMenuOpen && matches.length > 0;
 
-        return (
-          <div
-            className={`block-row block-${block.type}${groupClassName}${isBlockColor(block.color) ? " has-block-text-color" : ""}${isBlockColor(block.background) ? " has-block-background" : ""} ${selectedBlockSet.has(block.id) ? "is-block-selected" : ""}`}
-            style={blockColorStyle(block)}
-            key={block.id}
-            aria-selected={selectedBlockSet.has(block.id)}
-            onMouseDown={(event) => handleBlockMouseDown(event, block.id)}
-            onClick={(event) => {
-              if (event.shiftKey) return;
-              setSelectionAnchorId(block.id);
-              setSelectionCursorId(block.id);
-              if (!selectedBlockSet.has(block.id)) setSelectedBlockIds([]);
-            }}
-          >
+          return (
+            <SortableBlockRow key={block.id} id={block.id}>
+            <div
+              className={`block-row block-${block.type}${groupClassName}${isBlockColor(block.color) ? " has-block-text-color" : ""}${isBlockColor(block.background) ? " has-block-background" : ""} ${selectedBlockSet.has(block.id) ? "is-block-selected" : ""}`}
+              style={blockColorStyle(block)}
+              aria-selected={selectedBlockSet.has(block.id)}
+              onMouseDown={(event) => handleBlockMouseDown(event, block.id)}
+              onClick={(event) => {
+                if (event.shiftKey) return;
+                setSelectionAnchorId(block.id);
+                setSelectionCursorId(block.id);
+                if (!selectedBlockSet.has(block.id)) setSelectedBlockIds([]);
+              }}
+            >
             <div className="block-gutter">
-              <button className="block-handle" type="button" aria-label="Ações do bloco" onClick={(event) => { event.stopPropagation(); setMenuBlockId(menuBlockId === block.id ? null : block.id); }}>
-                <GripVertical size={15} />
-              </button>
+              <BlockHandle onOpen={() => setMenuBlockId(menuBlockId === block.id ? null : block.id)} />
               {menuBlockId === block.id && (
                 <div className="block-menu" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setMenuBlockId(null); } }}>
                   <button type="button" onClick={() => void copyBlock(block)}><Copy size={14} /> Copiar bloco</button>
@@ -964,7 +1036,15 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
               )}
             </div>
 
-            {block.type === "meeting" ? (
+            {block.type === "code" ? (
+              <CodeBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} />
+            ) : block.type === "equation" ? (
+              <EquationBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} />
+            ) : block.type === "embed" ? (
+              <EmbedBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} />
+            ) : block.type === "table" ? (
+              <TableBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} />
+            ) : block.type === "meeting" ? (
               <MeetingNotesBlock
                 block={block}
                 onChange={(update) => updateBlock(block.id, update)}
@@ -1005,12 +1085,13 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
                       type="button"
                       title="Escolher ícone do destaque"
                       aria-label="Escolher ícone do destaque"
-                      onClick={() => setCalloutIconBlockId(calloutIconBlockId === block.id ? null : block.id)}
+                      onClick={(event) => { event.stopPropagation(); setCalloutIconBlockId(calloutIconBlockId === block.id ? null : block.id); }}
                     >
                       {block.calloutIcon ?? "✦"}
                     </button>
                     {calloutIconBlockId === block.id && (
-                      <span className="callout-icon-picker popover-menu" role="listbox" aria-label="Escolher ícone do destaque" onMouseDown={(event) => event.preventDefault()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setCalloutIconBlockId(null); } }}>
+                      <span className="callout-icon-picker popover-menu" role="listbox" aria-label="Escolher ícone do destaque" onMouseDown={(event) => event.preventDefault()} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setCalloutIconBlockId(null); } }}>
+                        <span className="callout-icon-picker-reset"><button type="button" aria-selected={!block.calloutIcon} title="Sem ícone" onClick={() => { updateBlock(block.id, { calloutIcon: undefined }); setCalloutIconBlockId(null); }}>∅</button></span>
                         {CALLOUT_ICONS.map((icon) => <button type="button" key={icon} role="option" aria-selected={block.calloutIcon === icon} onClick={() => { updateBlock(block.id, { calloutIcon: icon }); setCalloutIconBlockId(null); }}>{icon}</button>)}
                       </span>
                     )}
@@ -1094,7 +1175,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
                         onMouseEnter={() => setSlashIndex(commandIndex)}
                         onClick={() => applyCommand(block.id, command)}
                       >
-                        <span className={`command-icon command-${command.type}`}>{command.type === "todo" ? "☐" : command.type === "divider" ? "—" : command.type.startsWith("heading") ? "T" : command.type === "quote" ? "“" : command.type === "code" ? "</>" : command.type === "bulleted" ? "•" : command.type === "numbered" ? "1." : command.type === "callout" ? "✦" : command.type === "toggle" ? "▸" : command.type === "image" ? "▧" : command.type === "bookmark" ? "↗" : command.type === "pageLink" ? "↪" : command.type === "meeting" ? "◉" : command.type === "toc" ? "☰" : "¶"}</span>
+                        <span className={`command-icon command-${command.type}`}>{command.type === "todo" ? "☐" : command.type === "divider" ? "—" : command.type.startsWith("heading") ? "T" : command.type === "quote" ? "“" : command.type === "code" ? "</>" : command.type === "equation" ? "∑" : command.type === "embed" ? "⧉" : command.type === "table" ? "▦" : command.type === "bulleted" ? "•" : command.type === "numbered" ? "1." : command.type === "callout" ? "✦" : command.type === "toggle" ? "▸" : command.type === "image" ? "▧" : command.type === "bookmark" ? "↗" : command.type === "pageLink" ? "↪" : command.type === "meeting" ? "◉" : command.type === "toc" ? "☰" : "¶"}</span>
                         <span><strong>{command.label}</strong><small>{command.description}</small></span>
                         <kbd>/{command.shortcut}</kbd>
                       </button>
@@ -1103,9 +1184,12 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
                 )}
               </div>
             )}
-          </div>
-        );
-      })}
+            </div>
+            </SortableBlockRow>
+          );
+        })}
+        </SortableContext>
+      </DndContext>
       <button className="add-block-button" type="button" onClick={() => insertAfter(blocks.length - 1)}><Plus size={15} /> Adicionar bloco</button>
       {copyNotice && <div className="block-copy-notice" role="status">{copyNotice}</div>}
       <div className="editor-hint">Digite <kbd>/</kbd> para ver comandos <span>·</span> Use <kbd>#</kbd>, <kbd>-</kbd> ou <kbd>[ ]</kbd> no início da linha <span>·</span> <kbd>Enter</kbd> cria um bloco <span>·</span> Selecione texto e use <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>Ctrl</kbd>+<kbd>I</kbd> <kbd>Ctrl</kbd>+<kbd>E</kbd> <kbd>Ctrl</kbd>+<kbd>K</kbd></div>

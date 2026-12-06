@@ -44,7 +44,7 @@ export const COVER_STYLES = [
   { id: "ink", name: "Tinta", background: "linear-gradient(125deg,#282d34,#555a62 48%,#a6a4a0)" },
 ];
 
-const BLOCK_TYPES = new Set(["paragraph", "heading1", "heading2", "heading3", "bulleted", "numbered", "todo", "quote", "callout", "code", "divider", "meeting", "toggle", "image", "bookmark", "pageLink", "toc"]);
+const BLOCK_TYPES = new Set(["paragraph", "heading1", "heading2", "heading3", "bulleted", "numbered", "todo", "quote", "callout", "code", "divider", "meeting", "toggle", "image", "bookmark", "pageLink", "toc", "equation", "embed", "table"]);
 const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const asString = (value: unknown, fallback = "") => typeof value === "string" ? value : fallback;
 const now = () => new Date().toISOString();
