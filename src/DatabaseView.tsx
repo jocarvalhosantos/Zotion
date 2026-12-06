@@ -313,9 +313,10 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
     ? rollupTargetPropertyId
     : rollupTargetProperties[0]?.id ?? "";
   const selectedRollupTargetProperty = rollupTargetProperties.find((property) => property.id === selectedRollupTargetPropertyId);
+  // Rollup/Fórmula podem produzir números (rollup sobre rollup/fórmula), então aceitam a soma, média etc.
   const availableRollupFunctions = [
     ...ROLLUP_COMMON_FUNCTIONS,
-    ...(selectedRollupTargetProperty?.type === "Number" ? ROLLUP_NUMBER_FUNCTIONS : []),
+    ...(selectedRollupTargetProperty && ["Number", "Rollup", "Formula"].includes(selectedRollupTargetProperty.type) ? ROLLUP_NUMBER_FUNCTIONS : []),
     ...(selectedRollupTargetProperty?.type === "Date" ? ROLLUP_DATE_FUNCTIONS : []),
   ];
   const selectedRollupFunction = availableRollupFunctions.includes(rollupFunction)

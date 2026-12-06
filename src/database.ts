@@ -94,7 +94,8 @@ function rollupTargetValue(linkedRow: DatabaseRow, targetProperty: DatabasePrope
   const targetProperties = [...BUILTIN_DATABASE_PROPERTIES, ...(targetPage.databaseProperties ?? [])];
   if (targetProperty.type === "Rollup") {
     const nested = evaluateRollup(linkedRow, targetProperty, targetProperties, allPages);
-    return parseLocaleNumber(nested);
+    const number = parseLocaleNumber(nested);
+    return Number.isNaN(number) ? null : number;
   }
   if (targetProperty.type === "Formula") {
     const result = evaluateFormula(linkedRow, targetProperty, targetProperties, allPages);
