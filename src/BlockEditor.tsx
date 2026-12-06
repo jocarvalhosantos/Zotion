@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { ClipboardEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
+import { createElement, useCallback, useEffect, useRef, useState } from "react";
+import type { ClipboardEvent, CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import { ArrowDown, ArrowUp, Bold, Code, Copy, GripVertical, Italic, Link2, Plus, Trash2, Unlink, X } from "lucide-react";
 import { makeId } from "./model";
 import type { ContentBlock, BlockType, Page } from "./model";
@@ -146,6 +146,8 @@ function toggleInlineCode(): void {
 
 interface RichTextEditableProps {
   block: ContentBlock;
+  /** S4: títulos renderizam como tags semânticas h1/h2/h3. */
+  tag?: "div" | "h1" | "h2" | "h3";
   ariaLabel: string;
   ariaControls?: string;
   ariaActiveDescendant?: string;
@@ -159,8 +161,8 @@ interface RichTextEditableProps {
 }
 
 /** Uncontrolled contenteditable that mirrors Notion-like plain text plus inline formatting. */
-function RichTextEditable({ block, ariaLabel, ariaControls, ariaActiveDescendant, placeholder, onInput, onKeyDown, onPaste, onCopy, onCut, onFocus }: RichTextEditableProps) {
-  const ref = useRef<HTMLDivElement>(null);
+function RichTextEditable({ block, tag = "div", ariaLabel, ariaControls, ariaActiveDescendant, placeholder, onInput, onKeyDown, onPaste, onCopy, onCut, onFocus }: RichTextEditableProps) {
+  const ref = useRef<HTMLElement>(null);
   const initialHtml = initialRichHtml(block);
 
   useEffect(() => {
@@ -168,26 +170,26 @@ function RichTextEditable({ block, ariaLabel, ariaControls, ariaActiveDescendant
     if (element && element.innerHTML !== initialHtml) element.innerHTML = initialHtml;
   });
 
-  return <div
-    ref={ref}
-    className="block-input block-editable"
-    data-block-id={block.id}
-    data-placeholder={placeholder}
-    contentEditable
-    suppressContentEditableWarning
-    role="textbox"
-    aria-multiline="true"
-    aria-label={ariaLabel}
-    aria-controls={ariaControls}
-    aria-activedescendant={ariaActiveDescendant}
-    spellCheck
-    onInput={(event) => onInput(event.currentTarget)}
-    onKeyDown={(event) => onKeyDown(event, event.currentTarget)}
-    onPaste={onPaste}
-    onCopy={onCopy}
-    onCut={onCut}
-    onFocus={onFocus}
-  />;
+  return createElement(tag, {
+    ref,
+    className: "block-input block-editable",
+    "data-block-id": block.id,
+    "data-placeholder": placeholder,
+    contentEditable: true,
+    suppressContentEditableWarning: true,
+    role: "textbox",
+    "aria-multiline": "true",
+    "aria-label": ariaLabel,
+    "aria-controls": ariaControls,
+    "aria-activedescendant": ariaActiveDescendant,
+    spellCheck: true,
+    onInput: (event: FormEvent<HTMLElement>) => onInput(event.currentTarget),
+    onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => onKeyDown(event, event.currentTarget),
+    onPaste,
+    onCopy,
+    onCut,
+    onFocus,
+  });
 }
 
 function normalizeCommandSearch(value: string): string {
@@ -759,6 +761,12 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       setSlashBlockId(null);
       return;
     }
+    // S4: Escape fecha o seletor de ícone do callout aberto no bloco focado.
+    if (event.key === "Escape" && calloutIconBlockId === block.id) {
+      event.preventDefault();
+      setCalloutIconBlockId(null);
+      return;
+    }
     if (slash.visible && event.key === "ArrowDown") {
       event.preventDefault();
       setSlashIndex((value) => Math.min(value + 1, slash.matches.length - 1));
@@ -850,7 +858,9 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
         updateBlock(block.id, { type: "paragraph", rich: undefined, checked: false });
         return;
       }
-      const nextBlock: ContentBlock = { id: makeId("block"), type: block.type, text: after, checked: false, color: block.color, background: block.background };
+      // S4: Enter após um título cria um parágrafo, nunca outro título (comportamento do Notion).
+      const nextType: BlockType = block.type === "heading1" || block.type === "heading2" || block.type === "heading3" ? "paragraph" : block.type;
+      const nextBlock: ContentBlock = { id: makeId("block"), type: nextType, text: after, checked: false, color: block.color, background: block.background };
       const next = [...blocks];
       next.splice(index, 1, { ...block, text: before, rich: isEditable && endOffset === block.text.length && startOffset === 0 ? block.rich : undefined }, nextBlock);
       onChange(next);
@@ -929,7 +939,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
                 <GripVertical size={15} />
               </button>
               {menuBlockId === block.id && (
-                <div className="block-menu" onClick={(event) => event.stopPropagation()}>
+                <div className="block-menu" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setMenuBlockId(null); } }}>
                   <button type="button" onClick={() => void copyBlock(block)}><Copy size={14} /> Copiar bloco</button>
                   <button type="button" onClick={() => duplicateBlock(index)}><Copy size={14} /> Duplicar</button>
                   <button type="button" onClick={() => { onChange(moveBlock(blocks, index, -1)); setMenuBlockId(null); }} disabled={index === 0}><ArrowUp size={14} /> Mover para cima</button>
@@ -986,7 +996,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
                       {block.calloutIcon ?? "✦"}
                     </button>
                     {calloutIconBlockId === block.id && (
-                      <span className="callout-icon-picker popover-menu" role="listbox" aria-label="Escolher ícone do destaque" onMouseDown={(event) => event.preventDefault()}>
+                      <span className="callout-icon-picker popover-menu" role="listbox" aria-label="Escolher ícone do destaque" onMouseDown={(event) => event.preventDefault()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setCalloutIconBlockId(null); } }}>
                         {CALLOUT_ICONS.map((icon) => <button type="button" key={icon} role="option" aria-selected={block.calloutIcon === icon} onClick={() => { updateBlock(block.id, { calloutIcon: icon }); setCalloutIconBlockId(null); }}>{icon}</button>)}
                       </span>
                     )}
@@ -995,6 +1005,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
                 {isRichTextBlock(block) ? (
                   <RichTextEditable
                     block={block}
+                    tag={block.type === "heading1" ? "h1" : block.type === "heading2" ? "h2" : block.type === "heading3" ? "h3" : "div"}
                     ariaLabel={`Bloco ${block.type.replace("heading", "título ")}`}
                     ariaControls={slashMenuOpen ? `slash-menu-${block.id}` : undefined}
                     ariaActiveDescendant={showSlashMenu ? `slash-option-${block.id}-${Math.min(slashIndex, matches.length - 1)}` : undefined}

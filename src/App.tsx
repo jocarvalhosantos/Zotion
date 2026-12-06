@@ -182,25 +182,47 @@ function App() {
   }, [searchOpen]);
 
   useEffect(() => {
+    // Idempotente: roda no boot e de novo após a hidratação do IndexedDB
+    // (a hidratação substitui a biblioteca e poderia perder um deep link aplicado antes).
     const visitHash = () => {
       const params = new URLSearchParams(window.location.hash.slice(1));
-      const workspaceId = params.get("workspace"), pageId = params.get("page");
-      if (!workspaceId || !pageId) return;
+      const workspaceId = params.get("workspace");
+      const pageId = params.get("page");
+      const dialogParam = params.get("dialog");
+      if (!workspaceId) return;
       const target = libraryRef.current.workspaces.find((item) => item.id === workspaceId && !item.archivedAt);
-      if (!target?.pages.some((page) => page.id === pageId)) { setToast("Este link aponta para uma página que não está disponível neste navegador."); return; }
-      setLibrary((current) => ({ ...current, activeWorkspaceId: workspaceId, workspaces: current.workspaces.map((item) => item.id === workspaceId ? { ...item, activePageId: pageId } : item) }));
-      setView("page"); setPanel(null);
+      if (!target) return;
+      if (pageId) {
+        if (!target.pages.some((page) => page.id === pageId)) { setToast("Este link aponta para uma página que não está disponível neste navegador."); return; }
+        setLibrary((current) => ({ ...current, activeWorkspaceId: workspaceId, workspaces: current.workspaces.map((item) => item.id === workspaceId ? { ...item, activePageId: pageId } : item) }));
+        setView("page"); setPanel(null);
+      } else if (libraryRef.current.activeWorkspaceId !== workspaceId) {
+        setLibrary((current) => ({ ...current, activeWorkspaceId: workspaceId }));
+      }
+      // S4: Lixeira e Arquivadas são rotas deep-link (#dialog=trash|archive).
+      if (dialogParam === "trash" || dialogParam === "archive") setDialog(dialogParam);
     };
     visitHash();
     window.addEventListener("hashchange", visitHash); window.addEventListener("popstate", visitHash);
     return () => { window.removeEventListener("hashchange", visitHash); window.removeEventListener("popstate", visitHash); };
-  }, []);
+  }, [hydrated]);
 
   const closeMenus = () => { setWorkspaceMenuOpen(false); setPageMenuOpen(false); setIconPickerOpen(false); };
-  const openDialog = (next: Dialog) => { closeMenus(); setDialog(next); setPanel(null); };
-  const navigateHash = (workspaceId: string, pageId?: string) => {
-    const hash = pageId ? "#workspace=" + encodeURIComponent(workspaceId) + "&page=" + encodeURIComponent(pageId) : "";
+  const navigateHash = (workspaceId: string, pageId?: string, dialogId?: "trash" | "archive") => {
+    const parts = ["workspace=" + encodeURIComponent(workspaceId)];
+    if (pageId) parts.push("page=" + encodeURIComponent(pageId));
+    if (dialogId) parts.push("dialog=" + dialogId);
+    const hash = parts.length > 1 ? "#" + parts.join("&") : "";
     if (window.location.hash !== hash) window.history.pushState(null, "", window.location.pathname + window.location.search + hash);
+  };
+  const openDialog = (next: Dialog) => {
+    closeMenus(); setDialog(next); setPanel(null);
+    // S4: Lixeira e Arquivadas refletem no hash para virarem rotas compartilháveis.
+    if (next === "trash" || next === "archive") navigateHash(workspace.id, view === "page" && currentPage && !contentUnavailable ? currentPage.id : undefined, next);
+  };
+  const clearDialog = () => {
+    if (dialog === "trash" || dialog === "archive") navigateHash(workspace.id, view === "page" && currentPage ? currentPage.id : undefined);
+    setDialog(null);
   };
   const selectPage = (id: string) => {
     setWorkspace((current) => ({ ...current, activePageId: id, recentPageIds: [id, ...current.recentPageIds.filter((item) => item !== id)].slice(0, 20) }));
@@ -328,7 +350,7 @@ function App() {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       const typing = event.target instanceof HTMLElement && (event.target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName));
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); setSearchOpen((open) => !open); }
-      else if (event.key === "Escape" && !movingPage) { setSearchOpen(false); setDialog(null); setPanel(null); closeMenus(); }
+      else if (event.key === "Escape" && !movingPage) { setSearchOpen(false); clearDialog(); setPanel(null); closeMenus(); }
       else if (!typing && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") { event.preventDefault(); createPage("document", null); }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -400,7 +422,7 @@ function App() {
       {dialog === "newWorkspace" && <NewWorkspaceDialog onClose={() => setDialog(null)} onCreate={(name, examples) => { const added = createWorkspace(name, examples); setLibrary((current) => ({ ...current, activeWorkspaceId: added.id, workspaces: [...current.workspaces, added] })); setView("home"); setDialog(null); setPanel(null); navigateHash(added.id); }} />}
       {dialog === "templates" && <TemplateGallery workspace={workspace} onUseBuiltin={useBuiltin} onUseCustom={useCustom} onClose={() => setDialog(null)} />}
       {dialog === "move" && currentPage && <MovePageDialog library={library} workspace={workspace} page={currentPage} onMove={moveCurrentPage} onClose={() => setDialog(null)} />}
-      {(dialog === "trash" || dialog === "archive") && <PageCollectionDialog kind={dialog} workspace={workspace} onClose={() => setDialog(null)} onOpen={selectPage} onRestore={(id) => setWorkspace((current) => dialog === "trash" ? restorePageTree(current, id) : archivePageTree(current, id, false))} onPurge={(id) => void purgePage(id)} />}
+      {(dialog === "trash" || dialog === "archive") && <PageCollectionDialog kind={dialog} workspace={workspace} onClose={() => clearDialog()} onOpen={selectPage} onRestore={(id) => setWorkspace((current) => dialog === "trash" ? restorePageTree(current, id) : archivePageTree(current, id, false))} onPurge={(id) => void purgePage(id)} />}
       {panel === "comments" && currentPage && <PageCommentsPanel key={workspace.id + currentPage.id} page={currentPage} author={library.profileName.trim() || "Você"} onUpdate={(patch) => updatePage(currentPage.id, patch)} onClose={() => setPanel(null)} />}
       {panel === "history" && currentPage && <PageHistoryPanel key={workspace.id + currentPage.id} workspaceId={workspace.id} page={currentPage} readOnly={readOnly} onRestore={(snapshot) => void restoreRevision(snapshot)} onClose={() => setPanel(null)} />}
       {searchOpen && <div className="search-overlay" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSearchOpen(false); }}><section className="search-dialog" role="dialog" aria-modal="true" aria-label="Buscar no workspace"><label className="search-dialog-input-wrap"><Search size={19} /><input ref={searchInputRef} value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSearchIndex(0); }} placeholder="Buscar páginas, tarefas e conteúdo…" aria-label="Buscar páginas e conteúdo" onKeyDown={(event) => { if (event.key === "ArrowDown") { event.preventDefault(); setSearchIndex((index) => Math.max(0, Math.min(index + 1, searchResults.length - 1))); } else if (event.key === "ArrowUp") { event.preventDefault(); setSearchIndex((index) => Math.max(0, index - 1)); } else if (event.key === "Enter" && searchResults[searchIndex]) selectPage(searchResults[searchIndex].id); }} /><kbd>ESC</kbd></label><div className="search-result-heading">{searchQuery ? searchResults.length + " resultados" : "Acesso rápido"}<label className="search-include-archived"><input type="checkbox" checked={includeArchived} onChange={(event) => { setIncludeArchived(event.target.checked); setSearchIndex(0); }} /> Incluir arquivadas</label></div><div className="search-result-list">{searchResults.map((page, index) => <button type="button" className={"search-result" + (index === searchIndex ? " is-keyboard-selected" : "")} key={page.id} onClick={() => selectPage(page.id)}><span className="search-result-icon">{page.kind === "database" ? <Database size={17} /> : page.icon}</span><span className="search-result-copy"><strong>{page.title || "Sem título"}</strong><small>{pageAncestors(page, workspace.pages).map((parent) => parent.title).join(" / ") || workspace.workspaceName}</small></span><span className="search-result-type">{page.archivedAt ? "Arquivada" : page.kind === "database" ? "Base de dados" : "Página"}</span></button>)}{searchResults.length === 0 && <div className="search-no-results"><Search size={21} /><strong>Nenhum resultado</strong><span>Tente outro termo de busca.</span></div>}</div><footer className="search-dialog-footer"><span><Command size={13} /> Busca neste workspace</span><span><kbd>↑</kbd><kbd>↓</kbd> para navegar · <kbd>↵</kbd> para abrir</span></footer></section></div>}

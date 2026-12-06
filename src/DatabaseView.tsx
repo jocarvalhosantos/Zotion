@@ -1313,7 +1313,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
           </div>
         )}
       </div>
-      <div className="database-footer"><span>{visibleRows.length} {visibleRows.length === 1 ? "página" : "páginas"}</span><span>·</span><button type="button" onClick={() => { setQuery(""); updateActiveView({ filters: [], filterGroups: [], filterMatch: "AND", sorts: [], sortPropertyId: "", sortDirection: "Ascending" }); }}>Limpar filtros e ordenação</button></div>
+      {(() => { const anyFilterActive = query.trim() !== "" || (activeView.filters ?? []).length > 0 || (activeView.filterGroups ?? []).length > 0 || activeViewSorts.length > 0; return <div className="database-footer"><span>{visibleRows.length} {visibleRows.length === 1 ? "página" : "páginas"}</span>{anyFilterActive && <><span>·</span><button type="button" onClick={() => { setQuery(""); updateActiveView({ filters: [], filterGroups: [], filterMatch: "AND", sorts: [], sortPropertyId: "", sortDirection: "Ascending" }); }}>Limpar filtros e ordenação</button></>}</div>; })()}
       {rowPage && <RowPageModal
         key={rowPage.id}
         row={rowPage}
