@@ -284,6 +284,23 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
   const filterProperties = [...BUILTIN_DATABASE_PROPERTIES, ...properties];
   const formFields = filterProperties.filter((property) => !["Rollup", "Formula", "Created", "LastEdited"].includes(property.type));
 
+  // S5: Escape fecha qualquer popover da base (filtro, ordenação, visualização,
+  // criar visualização e gerenciador de propriedades), independentemente de
+  // onde o foco está — mesmo comportamento do menu / do editor de blocos.
+  useEffect(() => {
+    if (!filterOpen && !sortOpen && !viewSettingsOpen && !viewCreateOpen && !propertyManagerOpen) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setFilterOpen(false);
+      setSortOpen(false);
+      setViewSettingsOpen(false);
+      setViewCreateOpen(false);
+      setPropertyManagerOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [filterOpen, sortOpen, viewSettingsOpen, viewCreateOpen, propertyManagerOpen]);
+
   const getFormQuestion = (propertyId: string) => {
     const storedQuestion = activeView.formQuestions?.[propertyId];
     return {

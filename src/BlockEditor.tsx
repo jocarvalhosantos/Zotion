@@ -766,6 +766,9 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       updateBlock(block.id, { type: shortcutType, text: "", checked: false });
       setSlashBlockId(null);
       setMenuBlockId(null);
+      // Mesma restauração de foco do caminho de comando (applyCommand): o
+      // re-render troca o elemento editável e o caret se perderia sem isso.
+      focusBlock(block.id, 0);
       return;
     }
     updateBlock(block.id, { text });
@@ -786,6 +789,8 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       updateBlock(block.id, { type: shortcutType, text: "", rich: undefined, checked: false });
       setSlashBlockId(null);
       setMenuBlockId(null);
+      // Mesma restauração de foco do caminho de comando (applyCommand).
+      focusBlock(block.id, 0);
       return;
     }
     updateBlock(block.id, { text, rich: element.innerHTML });
