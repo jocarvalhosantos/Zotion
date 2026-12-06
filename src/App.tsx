@@ -134,6 +134,8 @@ function App() {
   }, [loadError]);
 
   const syncChannelRef = useRef<BroadcastChannel | null>(null);
+  // Salvar logo após um recarregamento de sync não deve re-anunciar (evita eco entre abas).
+  const syncReloadPendingRef = useRef(false);
 
   // Multi-abas (#1a): quem salva posta uma mensagem; as outras abas recarregam
   // do IndexedDB (last-write-wins por biblioteca — ver docs/re-sync-notion.md).
@@ -146,6 +148,8 @@ function App() {
       if (!data || data.tipo !== "library-updated") return;
       void readLibraryJson().then((json) => {
         if (!json) return;
+        if (json === JSON.stringify(libraryRef.current)) return; // eco com a mesma versão: nada mudou
+        syncReloadPendingRef.current = true;
         setLibrary(parseWorkspaceLibrary(json));
         setLoadError("");
         setToast("Dados atualizados a partir de outra aba.");
@@ -167,7 +171,8 @@ function App() {
           await writeLibraryJson(json);
           setPersistedLibrary(library);
           setSaveFailed(false);
-          announceLibrarySave();
+          if (syncReloadPendingRef.current) syncReloadPendingRef.current = false;
+          else announceLibrarySave();
         } catch {
           setSaveFailed(true);
         }
