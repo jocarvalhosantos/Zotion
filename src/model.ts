@@ -185,6 +185,8 @@ export interface DatabaseRow {
   createdAt?: string;
   /** Última edição da linha (preenchida automaticamente a cada alteração). */
   updatedAt?: string;
+  /** IDs de linhas nas quais esta linha depende (setas de dependência na Timeline). */
+  dependsOn?: string[];
   /** Página da linha: ícone, descrição em blocos e comentários. */
   icon?: string;
   blocks?: ContentBlock[];

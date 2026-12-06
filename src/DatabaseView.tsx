@@ -1,6 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { CSSProperties, FormEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { DndContext, PointerSensor, useDraggable, useDndMonitor, useSensor, useSensors } from "@dnd-kit/core";
+import type { DragEndEvent, DraggableSyntheticListeners } from "@dnd-kit/core";
 import {
   ArrowDownWideNarrow,
   BarChart3,
@@ -12,7 +14,9 @@ import {
   ClipboardList,
   Filter,
   GanttChart,
+  GitBranch,
   LayoutGrid,
+  LayoutTemplate,
   List,
   Plus,
   Search,
@@ -21,6 +25,7 @@ import {
   Trash2,
   Columns3,
 } from "lucide-react";
+import { BUILTIN_TEMPLATES } from "./templates";
 import { PRIORITY_OPTIONS, STATUS_OPTIONS, createDefaultDatabaseView, makeId } from "./model";
 import type { DatabaseFilterGroup, DatabaseFilterNode, DatabaseFilterOperator, DatabaseFilterRule, DatabaseProperty, DatabasePropertyType, DatabasePropertyValue, DatabaseRow, DatabaseSortRule, DatabaseViewLayout, DatabaseViewSettings, Page, Priority, RollupFunction, TaskStatus } from "./model";
 import { validateFormula } from "./formulas";
@@ -58,6 +63,65 @@ interface DatabaseRowApi {
   updatePropertyValue: (row: DatabaseRow, property: DatabaseProperty, value: DatabasePropertyValue) => void;
   removeRow: (id: string) => void;
   openRowPage: (rowId: string) => void;
+  createPageFromTemplate: (rowId: string, templateId: string) => void;
+}
+
+export interface DatabaseTemplateOption {
+  id: string;
+  name: string;
+  icon?: string;
+}
+
+/** Barra do Gantt (Timeline) com arraste de duração/posição via dnd-kit. */
+const GANTT_ROW_HEIGHT = 40;
+const GANTT_DAY_WIDTH = 34;
+const GANTT_TITLE_WIDTH = 190;
+
+function GanttBar({ rowId, title, left, width, statusClass, dependencyMode, isDependencySource, onBarClick }: {
+  rowId: string;
+  title: string;
+  left: number;
+  width: number;
+  statusClass: string;
+  dependencyMode: boolean;
+  isDependencySource: boolean;
+  onBarClick: () => void;
+}) {
+  const [preview, setPreview] = useState<{ left: number; width: number } | null>(null);
+  const move = useDraggable({ id: `move:${rowId}`, disabled: dependencyMode });
+  const startHandle = useDraggable({ id: `start:${rowId}`, disabled: dependencyMode });
+  const endHandle = useDraggable({ id: `end:${rowId}`, disabled: dependencyMode });
+  useDndMonitor({
+    onDragMove: (event) => {
+      const active = String(event.active.id);
+      if (active === `start:${rowId}`) setPreview({ left: Math.max(0, left + event.delta.x), width: Math.max(8, width - event.delta.x) });
+      else if (active === `end:${rowId}`) setPreview({ left, width: Math.max(8, width + event.delta.x) });
+    },
+    onDragEnd: () => setPreview(null),
+  });
+  const stopThen = (listeners?: DraggableSyntheticListeners): DraggableSyntheticListeners => ({
+    ...(listeners ?? {}),
+    onPointerDown: (event: ReactPointerEvent) => { event.stopPropagation(); listeners?.onPointerDown?.(event); },
+  });
+  const moveX = move.isDragging && move.transform ? move.transform.x : 0;
+  const style: CSSProperties = {
+    left: preview ? preview.left : left + moveX,
+    width: preview ? preview.width : width,
+    ...(move.isDragging && !preview ? { zIndex: 8 } : null),
+  };
+  return (
+    <div
+      className={`gantt-bar ${statusClass} ${dependencyMode ? "gantt-bar-dep-mode" : ""} ${isDependencySource ? "gantt-bar-dep-source" : ""}`}
+      style={style}
+      {...stopThen(move.listeners)}
+      onClick={(event) => { event.stopPropagation(); onBarClick(); }}
+      title={dependencyMode ? (isDependencySource ? "Dependência criada a partir daqui — clique na barra dependente" : "Dependência: clique para escolher o item que termina antes") : `${title} — arraste para mover, extremidades para mudar a duração`}
+    >
+      <span className="gantt-bar-label">{title}</span>
+      <span className="gantt-handle gantt-handle-start" {...stopThen(startHandle.listeners)} aria-label="Arrastar para mudar o início" />
+      <span className="gantt-handle gantt-handle-end" {...stopThen(endHandle.listeners)} aria-label="Arrastar para mudar o prazo" />
+    </div>
+  );
 }
 
 function virtualPropertyCell(row: DatabaseRow, property: DatabaseProperty, properties: DatabaseProperty[], allPages: Page[], api: DatabaseRowApi) {
@@ -92,13 +156,21 @@ function virtualPropertyCell(row: DatabaseRow, property: DatabaseProperty, prope
 }
 
 /** Linha da tabela virtualizada: memoizada para não recalcular fórmulas/rollups de linha intacta. */
-const DatabaseVirtualRow = memo(function DatabaseVirtualRow({ row, properties, allPages, api, refCallback }: {
+const DatabaseVirtualRow = memo(function DatabaseVirtualRow({ row, properties, allPages, api, templates, refCallback }: {
   row: DatabaseRow;
   properties: DatabaseProperty[];
   allPages: Page[];
   api: DatabaseRowApi;
+  templates: DatabaseTemplateOption[];
   refCallback?: (element: HTMLTableRowElement | null) => void;
 }) {
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  useEffect(() => {
+    if (!templateMenuOpen) return;
+    const handler = (event: KeyboardEvent) => { if (event.key === "Escape") setTemplateMenuOpen(false); };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [templateMenuOpen]);
   return <tr ref={refCallback ? (element) => refCallback(element) : undefined}>
     <td className="title-column"><button type="button" className="row-page-icon" title="Abrir página da linha" aria-label={`Abrir página de ${row.title || "sem título"}`} onClick={() => api.openRowPage(row.id)}>{row.icon ?? "▱"}</button><input data-row-title={row.id} className="cell-title" value={row.title} onChange={(event) => api.updateRow(row.id, { title: event.target.value })} aria-label="Nome da tarefa" /></td>
     <td><select className={`status-select status-${row.status.toLowerCase().replaceAll(" ", "-")}`} value={row.status} onChange={(event) => api.updateRow(row.id, { status: event.target.value as TaskStatus })} aria-label="Status da tarefa">{STATUS_OPTIONS.map((status) => <option key={status} value={status}>{STATUS_LABELS[status]}</option>)}</select></td>
@@ -108,7 +180,15 @@ const DatabaseVirtualRow = memo(function DatabaseVirtualRow({ row, properties, a
     <td><input className="cell-text" value={row.assignee} onChange={(event) => api.updateRow(row.id, { assignee: event.target.value })} placeholder="Atribuir" aria-label="Responsável" /></td>
     <td><input className="cell-text" value={row.category} onChange={(event) => api.updateRow(row.id, { category: event.target.value })} placeholder="Adicionar categoria" aria-label="Categoria" /></td>
     {properties.map((property) => <td key={property.id}>{virtualPropertyCell(row, property, properties, allPages, api)}</td>)}
-    <td className="row-actions"><button type="button" title="Excluir linha" aria-label={`Excluir ${row.title}`} onClick={() => api.removeRow(row.id)}><Trash2 size={14} /></button></td>
+    <td className="row-actions">
+      <button type="button" title="Criar página a partir da linha (modelo)" aria-label={`Criar página a partir de ${row.title} com modelo`} onClick={() => setTemplateMenuOpen((open) => !open)}><LayoutTemplate size={14} /></button>
+      <button type="button" title="Excluir linha" aria-label={`Excluir ${row.title}`} onClick={() => api.removeRow(row.id)}><Trash2 size={14} /></button>
+      {templateMenuOpen && <div className="row-template-menu popover-menu" role="menu" aria-label={`Modelos para ${row.title}`}>
+        <p className="row-template-menu-title">Criar página a partir da linha…</p>
+        {templates.map((template) => <button key={template.id} type="button" role="menuitem" onClick={() => { setTemplateMenuOpen(false); api.createPageFromTemplate(row.id, template.id); }}>{template.icon ? <span aria-hidden="true">{template.icon}</span> : <LayoutTemplate size={14} />} {template.name}</button>)}
+        {templates.length === 0 && <p className="row-template-menu-title">Nenhum modelo disponível.</p>}
+      </div>}
+    </td>
   </tr>;
 });
 const VIEW_LABELS: Record<ViewKind, string> = { Table: "Tabela", Board: "Quadro", List: "Lista", Calendar: "Calendário", Gallery: "Galeria", Timeline: "Linha do tempo", Chart: "Gráfico", Form: "Formulário" };
@@ -159,6 +239,8 @@ interface DatabaseViewProps {
   page: Page;
   allPages: Page[];
   profileName?: string;
+  customTemplates?: DatabaseTemplateOption[];
+  onCreatePageFromRow?: (rowId: string, templateId: string) => void;
   onUpdateRows: (rows: DatabaseRow[]) => void;
   onUpdateProperties: (properties: DatabaseProperty[]) => void;
   onUpdateViews: (views: DatabaseViewSettings[]) => void;
@@ -235,7 +317,7 @@ function getCalendarMonth(date: Date, amount: number): Date {
   return new Date(date.getFullYear(), date.getMonth() + amount, 1);
 }
 
-export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRows, onUpdateProperties, onUpdateViews, onUpdateActiveViewId }: DatabaseViewProps) {
+export function DatabaseView({ page, allPages, profileName = "Você", customTemplates, onCreatePageFromRow, onUpdateRows, onUpdateProperties, onUpdateViews, onUpdateActiveViewId }: DatabaseViewProps) {
   const databaseViews = useMemo(() => {
     const storedViews = page.databaseViews?.length ? page.databaseViews : [DEFAULT_DATABASE_VIEW];
     return storedViews.map((storedView) => ({
@@ -897,13 +979,10 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
     setFormSubmitted(true);
   };
 
-  const removeRow = (id: string) => onUpdateRows(rows.filter((row) => row.id !== id));
+  const removeRow = (id: string) => onUpdateRows(rows.filter((row) => row.id !== id).map((row) => row.dependsOn?.length ? { ...row, dependsOn: row.dependsOn.filter((dependencyId) => dependencyId !== id) } : row));
 
   const monthLabel = calendarMonth.toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
   const monthStart = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1);
-  const monthEnd = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 0);
-  const daysInMonth = monthEnd.getDate();
-  const timelineColumns = `190px repeat(${daysInMonth}, 34px)`;
   const firstDay = new Date(monthStart);
   firstDay.setDate(1 - monthStart.getDay());
   const calendarDates = Array.from({ length: 42 }, (_, index) => {
@@ -911,6 +990,98 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
     date.setDate(firstDay.getDate() + index);
     return date;
   });
+  // ---- Timeline (Gantt fase 1): eixo Dia/Semana, barras dnd-kit e dependências manuais ----
+  const [timelineGranularity, setTimelineGranularity] = useState<"day" | "week">("day");
+  const [depMode, setDepMode] = useState(false);
+  const [depSource, setDepSource] = useState<string | null>(null);
+  useEffect(() => {
+    if (!depMode) return;
+    const handler = (event: KeyboardEvent) => { if (event.key === "Escape") { setDepMode(false); setDepSource(null); } };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [depMode]);
+  const ganttWindowStart = timelineGranularity === "day"
+    ? new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1)
+    : (() => { const first = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1); first.setDate(first.getDate() - first.getDay()); return first; })();
+  const ganttWindowDays = timelineGranularity === "day" ? 92 : 84;
+  const ganttWindowDates = useMemo(() => Array.from({ length: ganttWindowDays }, (_, index) => { const date = new Date(ganttWindowStart); date.setDate(ganttWindowStart.getDate() + index); return date; }), [ganttWindowStart, ganttWindowDays]);
+  const ganttWindowEnd = new Date(ganttWindowDates[ganttWindowDates.length - 1]);
+  ganttWindowEnd.setDate(ganttWindowEnd.getDate() + 1);
+  const ganttDaysFromStart = (date: Date) => Math.round((date.getTime() - ganttWindowStart.getTime()) / 86400000);
+  const ganttMonthSegments = useMemo(() => {
+    const segments: Array<{ year: number; month: number; days: number }> = [];
+    for (const date of ganttWindowDates) {
+        const last = segments.at(-1);
+        if (last && last.year === date.getFullYear() && last.month === date.getMonth()) last.days += 1;
+        else segments.push({ year: date.getFullYear(), month: date.getMonth(), days: 1 });
+      }
+    return segments;
+  }, [ganttWindowDates]);
+  const ganttRows = visibleRows.map((row) => {
+    const startValue = row.startDate || row.dueDate;
+    const endValue = row.dueDate || row.startDate;
+    const parsedStart = startValue ? new Date(`${startValue}T12:00:00`) : null;
+    const parsedEnd = endValue ? new Date(`${endValue}T12:00:00`) : null;
+    if (!parsedStart || !parsedEnd) return { row, start: null as Date | null, end: null as Date | null };
+    const ordered: [Date, Date] = parsedStart <= parsedEnd ? [parsedStart, parsedEnd] : [parsedEnd, parsedStart];
+    return { row, start: ordered[0], end: ordered[1] };
+  });
+  const ganttSensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+  const onGanttDragEnd = (event: DragEndEvent) => {
+    const match = /^(move|start|end):(.+)$/.exec(String(event.active.id));
+    if (!match) return;
+    const kind = match[1] as "move" | "start" | "end";
+    const row = rows.find((candidate) => candidate.id === match[2]);
+    if (!row) return;
+    const startRef = row.startDate || row.dueDate;
+    const endRef = row.dueDate || row.startDate;
+    if (!startRef || !endRef) return;
+    const days = Math.round(event.delta.x / GANTT_DAY_WIDTH);
+    if (days === 0) return;
+    const shiftDate = (value: string, amount: number) => { const date = new Date(`${value}T12:00:00`); date.setDate(date.getDate() + amount); return toDateInputValue(date); };
+    let startValue = shiftDate(startRef, kind === "move" || kind === "start" ? days : 0);
+    let endValue = shiftDate(endRef, kind === "move" || kind === "end" ? days : 0);
+    if (startValue > endValue) {
+      if (kind === "start") startValue = endValue;
+      else endValue = startValue;
+    }
+    onUpdateRows(rows.map((candidate) => candidate.id === row.id ? { ...candidate, startDate: startValue, dueDate: endValue } : candidate));
+  };
+  const handleGanttBarClick = (row: DatabaseRow) => {
+    if (!depMode) { openRowPage(row.id); return; }
+    if (!depSource) { setDepSource(row.id); return; }
+    if (depSource === row.id || (row.dependsOn ?? []).includes(depSource)) { setDepSource(null); return; }
+    onUpdateRows(rows.map((candidate) => candidate.id === row.id ? { ...candidate, dependsOn: [...(candidate.dependsOn ?? []), depSource] } : candidate));
+    setDepSource(null);
+  };
+  const removeDependency = (targetRowId: string, sourceRowId: string) => {
+    onUpdateRows(rows.map((candidate) => candidate.id === targetRowId ? { ...candidate, dependsOn: (candidate.dependsOn ?? []).filter((dependencyId) => dependencyId !== sourceRowId) } : candidate));
+  };
+
+  /** Vistas calculadas do rodapé (estilo "Count: 5" do Notion), só na visualização Tabela. */
+  const footerAggregates = useMemo(() => {
+    if (view !== "Table") return [];
+    const items: Array<{ name: string; count: number; sum: number | null; average: number | null }> = [];
+    for (const property of properties) {
+      let count = 0;
+      let numeric = 0;
+      let sum = 0;
+      for (const row of visibleRows) {
+        const raw = getRowValue(row, property);
+        if (isEmptyValue(raw)) continue;
+        count += 1;
+        if (property.type === "Number" && typeof raw === "number") { sum += raw; numeric += 1; }
+        else if (property.type === "Rollup" || property.type === "Formula") {
+          const parsed = parseLocaleNumber(rowPropertyDisplayText(row, property, properties, allPages));
+          if (Number.isFinite(parsed)) { sum += parsed; numeric += 1; }
+        }
+      }
+      if (count === 0) continue;
+      items.push({ name: property.name, count, sum: numeric ? sum : null, average: numeric ? sum / numeric : null });
+    }
+    return items;
+  }, [view, properties, visibleRows, allPages]);
+
   const chartGroupOptions = [
     { id: "status", name: "Status" },
     { id: "priority", name: "Prioridade" },
@@ -967,21 +1138,28 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
   const renderRowIcon = (row: DatabaseRow) => <button type="button" className="row-page-icon" title="Abrir página da linha" aria-label={`Abrir página de ${row.title || "sem título"}`} onClick={() => openRowPage(row.id)}>{row.icon ?? "▱"}</button>;
   const tableColSpan = 8 + properties.length;
 
+  const onCreatePageFromRowRef = useRef(onCreatePageFromRow);
+  onCreatePageFromRowRef.current = onCreatePageFromRow;
   const rowApiRef = useRef<DatabaseRowApi | null>(null);
-  rowApiRef.current = { updateRow, updatePropertyValue, removeRow, openRowPage };
+  rowApiRef.current = { updateRow, updatePropertyValue, removeRow, openRowPage, createPageFromTemplate: (rowId, templateId) => onCreatePageFromRowRef.current?.(rowId, templateId) };
   const rowApi = useMemo<DatabaseRowApi>(() => ({
     updateRow: (id, update) => rowApiRef.current?.updateRow(id, update),
     updatePropertyValue: (row, property, value) => rowApiRef.current?.updatePropertyValue(row, property, value),
     removeRow: (id) => rowApiRef.current?.removeRow(id),
     openRowPage: (rowId) => rowApiRef.current?.openRowPage(rowId),
+    createPageFromTemplate: (rowId, templateId) => onCreatePageFromRowRef.current?.(rowId, templateId),
   }), []);
+  const pageTemplates = useMemo<DatabaseTemplateOption[]>(() => [
+    ...BUILTIN_TEMPLATES.map((template) => ({ id: template.id, name: template.title, icon: template.icon })),
+    ...(customTemplates ?? []),
+  ], [customTemplates]);
 
   const virtualRows = tableVirtualizationActive ? tableVirtualizer.getVirtualItems() : [];
   const virtualTotal = tableVirtualizationActive ? tableVirtualizer.getTotalSize() : 0;
   const virtualFirstStart = virtualRows.length > 0 ? virtualRows[0].start : 0;
   const virtualLastEnd = virtualRows.length > 0 ? virtualRows[virtualRows.length - 1].end : 0;
   const renderVirtualRow = (row: DatabaseRow) => (
-    <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} />
+    <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} templates={pageTemplates} />
   );
 
   return (
@@ -1145,9 +1323,9 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
                     ...(group.subgroups
                       ? group.subgroups.flatMap((subgroup) => [
                         <tr className="database-group-row database-subgroup-row" key={`subgroup-${group.id}-${subgroup.id}`}><td colSpan={tableColSpan}><strong>{subgroup.label}</strong><span>{subgroup.rows.length}</span></td></tr>,
-                        ...subgroup.rows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} />),
+                        ...subgroup.rows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} templates={pageTemplates} />),
                       ])
-                      : group.rows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} />)),
+                      : group.rows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} templates={pageTemplates} />)),
                   ])
                   : tableVirtualizationActive
                     ? <>
@@ -1155,7 +1333,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
                         {virtualRows.map((item) => renderVirtualRow(visibleRows[item.index]))}
                         {virtualLastEnd < virtualTotal && <tr className="virtual-spacer-row" aria-hidden="true"><td colSpan={tableColSpan} style={{ height: virtualTotal - virtualLastEnd, padding: 0, border: 0 }} /></tr>}
                       </>
-                    : visibleRows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} />)}
+                    : visibleRows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} templates={pageTemplates} />)}
               </tbody>
             </table>
             {visibleRows.length === 0 && <EmptyRows query={query} onAdd={() => addRow()} />}
@@ -1271,35 +1449,89 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
 
         {view === "Timeline" && (
           <div className="timeline-view">
-            <div className="calendar-heading"><h3>{monthLabel}</h3><div><button type="button" aria-label="Mês anterior" onClick={() => setCalendarMonth((date) => getCalendarMonth(date, -1))}><ChevronLeft size={17} /></button><button type="button" onClick={() => setCalendarMonth(new Date())}>Hoje</button><button type="button" aria-label="Próximo mês" onClick={() => setCalendarMonth((date) => getCalendarMonth(date, 1))}><ChevronRight size={17} /></button></div></div>
-            <div className="timeline-scroll">
-              <div className="timeline-grid" style={{ gridTemplateColumns: timelineColumns }}>
-                <div className="timeline-axis-title">Página</div>
-                {Array.from({ length: daysInMonth }, (_, index) => {
-                  const date = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), index + 1);
-                  const isToday = date.toDateString() === new Date().toDateString();
-                  return <div className={`timeline-day-header ${isToday ? "timeline-today" : ""}`} key={index}><small>{date.toLocaleDateString("pt-BR", { weekday: "short" }).replace(".", "")}</small><strong>{index + 1}</strong></div>;
-                })}
-                {visibleRows.map((row) => {
-                  const startValue = row.startDate || row.dueDate;
-                  const endValue = row.dueDate || row.startDate;
-                  let startDate = startValue ? new Date(`${startValue}T12:00:00`) : null;
-                  let endDate = endValue ? new Date(`${endValue}T12:00:00`) : null;
-                  if (startDate && endDate && startDate > endDate) [startDate, endDate] = [endDate, startDate];
-                  const intersects = !!startDate && !!endDate && startDate <= monthEnd && endDate >= monthStart;
-                  const visibleStart = intersects && startDate ? (startDate < monthStart ? monthStart : startDate) : null;
-                  const visibleEnd = intersects && endDate ? (endDate > monthEnd ? monthEnd : endDate) : null;
-                  const firstDay = visibleStart?.getDate() ?? 0;
-                  const span = visibleStart && visibleEnd ? Math.max(1, Math.round((visibleEnd.getTime() - visibleStart.getTime()) / 86400000) + 1) : 1;
-                  return <div className="timeline-row" key={row.id} style={{ gridTemplateColumns: timelineColumns, gridColumn: "1 / -1" }}>
-                    <button className="timeline-row-title" type="button" onClick={() => setQuery(row.title)} title="Buscar esta página nesta visualização">{row.title || "Sem título"}</button>
-                    {Array.from({ length: daysInMonth }, (_, index) => <span className={`timeline-day-cell ${((index + new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1).getDay()) % 7 === 0 || (index + new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1).getDay()) % 7 === 6) ? "timeline-weekend" : ""}`} style={{ gridColumn: index + 2 }} key={index} />)}
-                    {intersects && <button className={`timeline-bar status-${row.status.toLowerCase().replaceAll(" ", "-")}`} style={{ gridColumn: `${firstDay + 1} / span ${span}`, gridRow: 1 }} type="button" onClick={() => setQuery(row.title)} title={`${row.title}: ${formatDate(startValue ?? "")} – ${formatDate(endValue ?? "")}`}>{row.title}</button>}
-                  </div>;
-                })}
+            <div className="calendar-heading">
+              <h3>{monthLabel}</h3>
+              <div className="calendar-heading-actions">
+                <button type="button" aria-label="Período anterior" onClick={() => setCalendarMonth((date) => getCalendarMonth(date, -1))}><ChevronLeft size={17} /></button>
+                <button type="button" onClick={() => setCalendarMonth(new Date())}>Hoje</button>
+                <button type="button" aria-label="Próximo período" onClick={() => setCalendarMonth((date) => getCalendarMonth(date, 1))}><ChevronRight size={17} /></button>
+                <div className="gantt-granularity" role="group" aria-label="Agrupamento do eixo">
+                  <button type="button" className={timelineGranularity === "day" ? "selected" : ""} onClick={() => setTimelineGranularity("day")}>Dia</button>
+                  <button type="button" className={timelineGranularity === "week" ? "selected" : ""} onClick={() => setTimelineGranularity("week")}>Semana</button>
+                </div>
+                <button type="button" className={`gantt-dep-toggle ${depMode ? "selected" : ""}`} onClick={() => { setDepMode((open) => !open); setDepSource(null); }}><GitBranch size={13} /> Dependências</button>
               </div>
             </div>
-            <p className="timeline-hint">Edite as datas de início e prazo na visualização Tabela. Itens sem datas não aparecem como barras.</p>
+            <div className="timeline-scroll">
+              <div className="gantt-canvas" style={{ width: GANTT_TITLE_WIDTH + ganttWindowDays * GANTT_DAY_WIDTH }}>
+                <div className="gantt-axis">
+                  <div className="gantt-axis-title">Página</div>
+                  <div className="gantt-axis-cells">
+                    <div className="gantt-months" style={{ gridTemplateColumns: `repeat(${ganttWindowDays}, ${GANTT_DAY_WIDTH}px)` }}>
+                      {ganttMonthSegments.map((segment, index) => <div className="gantt-month" key={index} style={{ gridColumn: `span ${segment.days}` }}>{new Date(segment.year, segment.month, 1).toLocaleDateString("pt-BR", { month: "short", year: "2-digit" })}</div>)}
+                    </div>
+                    <div className="gantt-days" style={{ gridTemplateColumns: `repeat(${timelineGranularity === "day" ? ganttWindowDays : ganttWindowDays / 7}, ${timelineGranularity === "day" ? GANTT_DAY_WIDTH : GANTT_DAY_WIDTH * 7}px)` }}>
+                      {timelineGranularity === "day" ? ganttWindowDates.map((date, index) => {
+                        const isToday = date.toDateString() === new Date().toDateString();
+                        const weekend = date.getDay() === 0 || date.getDay() === 6;
+                        return <div className={`gantt-day ${isToday ? "timeline-today" : ""} ${weekend ? "gantt-weekend" : ""}`} key={index}><small>{date.toLocaleDateString("pt-BR", { weekday: "narrow" })}</small><strong>{date.getDate()}</strong></div>;
+                      }) : Array.from({ length: ganttWindowDays / 7 }, (_, index) => {
+                        const weekStart = ganttWindowDates[index * 7];
+                        return <div className="gantt-day" key={index}><strong>{weekStart.getDate()}/{weekStart.getMonth() + 1}</strong><small>semana</small></div>;
+                      })}
+                    </div>
+                  </div>
+                </div>
+                <DndContext sensors={ganttSensors} onDragEnd={onGanttDragEnd}>
+                  <div className="gantt-body" style={{ position: "relative", height: Math.max(1, ganttRows.length) * GANTT_ROW_HEIGHT }}>
+                    <svg className="gantt-gridlines" aria-hidden="true" width={ganttWindowDays * GANTT_DAY_WIDTH} height={ganttRows.length * GANTT_ROW_HEIGHT} style={{ left: GANTT_TITLE_WIDTH }}>
+                      {ganttWindowDates.map((date, index) => {
+                        const weekend = timelineGranularity === "day" && (date.getDay() === 0 || date.getDay() === 6);
+                        const weekLine = timelineGranularity === "week" && index % 7 === 0;
+                        return <g key={index}>
+                          {weekend && <rect x={index * GANTT_DAY_WIDTH} y={0} width={GANTT_DAY_WIDTH} height={ganttRows.length * GANTT_ROW_HEIGHT} className="gantt-weekend-fill" />}
+                          {(weekend || weekLine || (timelineGranularity === "day" && date.getDay() === 1)) && <line x1={index * GANTT_DAY_WIDTH} y1={0} x2={index * GANTT_DAY_WIDTH} y2={ganttRows.length * GANTT_ROW_HEIGHT} className={`gantt-gridline ${weekLine ? "gantt-gridline-week" : ""}`} />}
+                        </g>;
+                      })}
+                      {(() => { const today = new Date(); const todayIndex = ganttDaysFromStart(today); return todayIndex >= 0 && todayIndex <= ganttWindowDays ? <line x1={todayIndex * GANTT_DAY_WIDTH} y1={0} x2={todayIndex * GANTT_DAY_WIDTH} y2={ganttRows.length * GANTT_ROW_HEIGHT} className="gantt-today-line" /> : null; })()}
+                    </svg>
+                    <svg className="gantt-deps" aria-hidden="true" width={ganttWindowDays * GANTT_DAY_WIDTH} height={ganttRows.length * GANTT_ROW_HEIGHT} style={{ left: GANTT_TITLE_WIDTH }}>
+                      <defs>
+                        <marker id="gantt-arrowhead" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto">
+                          <path d="M 0 0 L 8 4 L 0 8 z" className="gantt-dep-arrowhead" />
+                        </marker>
+                      </defs>
+                      {ganttRows.map((item, targetIndex) => (item.row.dependsOn ?? []).map((sourceId) => {
+                        const sourceIndex = ganttRows.findIndex((candidate) => candidate.row.id === sourceId);
+                        if (sourceIndex < 0) return null;
+                        const source = ganttRows[sourceIndex];
+                        if (!source.start || !source.end || !item.start) return null;
+                        const sourceRight = Math.min(ganttWindowDays, ganttDaysFromStart(source.end) + 1) * GANTT_DAY_WIDTH + 2;
+                        const targetLeft = Math.max(0, ganttDaysFromStart(item.start)) * GANTT_DAY_WIDTH - 2;
+                        const sy = sourceIndex * GANTT_ROW_HEIGHT + GANTT_ROW_HEIGHT / 2;
+                        const ty = targetIndex * GANTT_ROW_HEIGHT + GANTT_ROW_HEIGHT / 2;
+                        const d = `M ${sourceRight} ${sy} H ${sourceRight + 14} V ${ty} H ${targetLeft}`;
+                        return <g key={sourceId} className="gantt-dep" onClick={() => removeDependency(item.row.id, sourceId)}>
+                          <path className="gantt-dep-hit" d={d} />
+                          <path className="gantt-dep-line" d={d} markerEnd="url(#gantt-arrowhead)" />
+                        </g>;
+                      }))}
+                    </svg>
+                    {ganttRows.map((item) => {
+                      const statusClass = `status-${item.row.status.toLowerCase().replaceAll(" ", "-")}`;
+                      const barLeft = item.start ? Math.max(0, ganttDaysFromStart(item.start)) * GANTT_DAY_WIDTH : 0;
+                      const barRight = item.end ? Math.min(ganttWindowDays, ganttDaysFromStart(item.end) + 1) * GANTT_DAY_WIDTH : 0;
+                      const hasBar = !!item.start && !!item.end && item.end >= ganttWindowStart && item.start < ganttWindowEnd;
+                      return <div className="gantt-row" key={item.row.id} style={{ height: GANTT_ROW_HEIGHT }}>
+                        <button className="gantt-row-title" type="button" onClick={() => setQuery(item.row.title)} title="Buscar esta página nesta visualização">{item.row.title || "Sem título"}</button>
+                        {hasBar && <GanttBar rowId={item.row.id} title={item.row.title || "Sem título"} left={GANTT_TITLE_WIDTH + barLeft} width={Math.max(10, barRight - barLeft)} statusClass={statusClass} dependencyMode={depMode} isDependencySource={depSource === item.row.id} onBarClick={() => handleGanttBarClick(item.row)} />}
+                      </div>;
+                    })}
+                  </div>
+                </DndContext>
+              </div>
+            </div>
+            <p className="timeline-hint">{depMode ? "Modo dependência: clique no item que termina primeiro e depois no item que depende dele. Clique na seta para remover. Esc sai do modo." : "Arraste a barra para mover a tarefa e as extremidades para mudar a duração. O eixo agrupa por dia ou semana (botões acima). Itens sem datas ficam sem barra."}</p>
           </div>
         )}
 
@@ -1331,7 +1563,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
           </div>
         )}
       </div>
-      {(() => { const anyFilterActive = query.trim() !== "" || (activeView.filters ?? []).length > 0 || (activeView.filterGroups ?? []).length > 0 || activeViewSorts.length > 0; return <div className="database-footer"><span>{visibleRows.length} {visibleRows.length === 1 ? "página" : "páginas"}</span>{anyFilterActive && <><span>·</span><button type="button" onClick={() => { setQuery(""); updateActiveView({ filters: [], filterGroups: [], filterMatch: "AND", sorts: [], sortPropertyId: "", sortDirection: "Ascending" }); }}>Limpar filtros e ordenação</button></>}</div>; })()}
+      {(() => { const anyFilterActive = query.trim() !== "" || (activeView.filters ?? []).length > 0 || (activeView.filterGroups ?? []).length > 0 || activeViewSorts.length > 0; return <div className="database-footer"><span>{visibleRows.length} {visibleRows.length === 1 ? "página" : "páginas"}</span>{view === "Table" && footerAggregates.map((item) => <span key={`agg-${item.name}`} className="footer-aggregate" title={`Visão calculada sobre as ${visibleRows.length} linhas visíveis`}>{item.name}: Count: {item.count}{item.sum !== null && <> · Soma: {item.sum.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}</>}{item.average !== null && <> · Média: {item.average.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}</>}</span>)}{anyFilterActive && <><span>·</span><button type="button" onClick={() => { setQuery(""); updateActiveView({ filters: [], filterGroups: [], filterMatch: "AND", sorts: [], sortPropertyId: "", sortDirection: "Ascending" }); }}>Limpar filtros e ordenação</button></>}</div>; })()}
       {rowPage && <RowPageModal
         key={rowPage.id}
         row={rowPage}

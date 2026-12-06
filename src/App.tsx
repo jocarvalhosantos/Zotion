@@ -11,7 +11,7 @@ import { deletePageRevisions, savePageRevision, transferPageRevisions } from "./
 import { exportPageMarkdown } from "./pageExport";
 import { exportPageSnapshot } from "./publicSnapshot";
 import { importNotionZip } from "./notionZipImport";
-import { markdownToPage } from "./templates";
+import { BUILTIN_TEMPLATES, markdownToPage } from "./templates";
 import type { BuiltinTemplate } from "./templates";
 import { readLibraryJson, supportsLibraryStore, writeLibraryJson } from "./libraryStore";
 import { COVER_STYLES, LEGACY_STORAGE_KEY, LIBRARY_STORAGE_KEY, archivePageTree, clonePages, createBlankPage, createWorkspace, importWorkspaceLibrary, loadWorkspaceLibrary, movePageAcrossWorkspaces, movePageWithinWorkspace, normalizeWorkspace, pageTreeIds, parseWorkspaceLibrary, purgePageTree, restorePageTree, trashPageTree, visiblePages } from "./workspaces";
@@ -310,6 +310,39 @@ function App() {
   };
   const useBuiltin = (template: BuiltinTemplate) => addPage(template.build());
   const useCustom = (template: PageTemplate) => addPage({ ...clonePages([template.page])[0], title: template.name, parentId: null, teamspaceId: null });
+  const customTemplateOptions = useMemo(() => workspace.templates.map((template) => ({ id: template.id, name: template.name })), [workspace.templates]);
+  const createPageFromRow = (rowId: string, templateId: string) => {
+    if (view !== "page" || !currentPage || currentPage.kind !== "database") return;
+    const row = currentPage.rows?.find((candidate) => candidate.id === rowId);
+    if (!row) return;
+    const builtin = BUILTIN_TEMPLATES.find((template) => template.id === templateId);
+    const custom = workspace.templates.find((template) => template.id === templateId);
+    const templateName = builtin?.title ?? custom?.name;
+    if (!templateName) return;
+    const base: Page = builtin ? builtin.build() : { ...clonePages([custom!.page])[0] };
+    const newPage: Page = { ...base, title: row.title ? `${row.title} · ${templateName}` : templateName, parentId: currentPage.id, teamspaceId: currentPage.teamspaceId ?? null };
+    const lineData: Array<[string, string]> = [
+      ["Status", ({ "Not started": "Não iniciada", "In progress": "Em andamento", Done: "Concluída" } as const)[row.status]],
+      ["Prioridade", ({ Low: "Baixa", Medium: "Média", High: "Alta" } as const)[row.priority]],
+    ];
+    if (row.startDate) lineData.push(["Início", new Date(`${row.startDate}T12:00:00`).toLocaleDateString("pt-BR")]);
+    if (row.dueDate) lineData.push(["Prazo", new Date(`${row.dueDate}T12:00:00`).toLocaleDateString("pt-BR")]);
+    if (row.assignee) lineData.push(["Responsável", row.assignee]);
+    if (row.category) lineData.push(["Categoria", row.category]);
+    for (const property of currentPage.databaseProperties ?? []) {
+      const value = row.properties?.[property.id];
+      if (value === null || value === undefined || value === "" || (Array.isArray(value) && !value.length)) continue;
+      lineData.push([property.name, Array.isArray(value) ? value.join(", ") : String(value)]);
+    }
+    newPage.blocks = [
+      { id: makeId("block"), type: "heading3", text: "Dados da linha" },
+      ...lineData.map(([label, value]) => ({ id: makeId("block"), type: "bulleted" as const, text: `${label}: ${value}` })),
+      { id: makeId("block"), type: "divider", text: "" },
+      ...newPage.blocks,
+    ];
+    addPage(newPage);
+    setToast(`Página criada a partir da linha "${row.title}" com o modelo "${templateName}".`);
+  };
   const saveTemplate = () => {
     if (!currentPage) return;
     const page = clonePages([currentPage])[0]; page.parentId = null; page.teamspaceId = null;
@@ -455,7 +488,7 @@ function App() {
           <div className="page-heading"><div className="page-icon-wrap"><button className="page-icon-button" type="button" aria-label="Alterar ícone da página" disabled={readOnly} onClick={() => setIconPickerOpen((open) => !open)}>{currentPage.icon}</button>{iconPickerOpen && <div className="icon-picker popover-menu" aria-label="Escolher ícone">{PAGE_ICONS.map((icon) => <button type="button" key={icon} onClick={() => { updatePage(currentPage.id, { icon }); setIconPickerOpen(false); }}>{icon}</button>)}</div>}</div><input className="page-title-input" value={currentPage.title} disabled={readOnly} aria-label="Título da página" placeholder="Sem título" onChange={(event) => updatePage(currentPage.id, { title: event.target.value })} /></div>
           {currentPage.showOutline && currentPage.blocks.some((block) => block.type.startsWith("heading")) && <nav className="page-outline" aria-label="Sumário da página"><strong>NESTA PÁGINA</strong>{currentPage.blocks.filter((block) => block.type.startsWith("heading")).map((block) => <button type="button" key={block.id} style={{ paddingLeft: block.type === "heading3" ? 18 : block.type === "heading2" ? 9 : 0 }} onClick={() => document.querySelector('[data-block-id="' + block.id + '"]')?.scrollIntoView({ behavior: "smooth", block: "center" })}>{block.text || "Sem título"}</button>)}</nav>}
           <fieldset className="content-editing-scope" disabled={readOnly}>
-            {currentPage.kind === "database" ? <><div className="database-subtitle">Uma base de dados flexível para tarefas, projetos e ideias.</div><DatabaseView page={currentPage} allPages={activePages} profileName={library.profileName.trim() || "Você"} onUpdateRows={(rows) => updatePage(currentPage.id, { rows })} onUpdateProperties={(databaseProperties) => updatePage(currentPage.id, { databaseProperties })} onUpdateViews={(databaseViews) => updatePage(currentPage.id, { databaseViews })} onUpdateActiveViewId={(activeDatabaseViewId) => updatePage(currentPage.id, { activeDatabaseViewId })} /></> : <><div className="page-editor-meta"><span>{formatUpdatedAt(currentPage.updatedAt)}</span></div><BlockEditor key={workspace.id + ":" + currentPage.id} blocks={currentPage.blocks} onChange={(blocks) => updatePage(currentPage.id, { blocks })} pages={activePages} onNavigate={selectPage} /></>}
+            {currentPage.kind === "database" ? <><div className="database-subtitle">Uma base de dados flexível para tarefas, projetos e ideias.</div><DatabaseView page={currentPage} allPages={activePages} profileName={library.profileName.trim() || "Você"} customTemplates={customTemplateOptions} onCreatePageFromRow={createPageFromRow} onUpdateRows={(rows) => updatePage(currentPage.id, { rows })} onUpdateProperties={(databaseProperties) => updatePage(currentPage.id, { databaseProperties })} onUpdateViews={(databaseViews) => updatePage(currentPage.id, { databaseViews })} onUpdateActiveViewId={(activeDatabaseViewId) => updatePage(currentPage.id, { activeDatabaseViewId })} /></> : <><div className="page-editor-meta"><span>{formatUpdatedAt(currentPage.updatedAt)}</span></div><BlockEditor key={workspace.id + ":" + currentPage.id} blocks={currentPage.blocks} onChange={(blocks) => updatePage(currentPage.id, { blocks })} pages={activePages} onNavigate={selectPage} /></>}
           </fieldset>
           {backlinks.length > 0 && <div className="page-backlinks"><Link2 size={13} /><span>Referenciada em</span>{backlinks.map((page) => <button key={page.id} type="button" onClick={() => selectPage(page.id)}>{page.icon} {page.title || "Sem título"}</button>)}</div>}
         </div></main> : <main className="empty-workspace"><h1>Crie sua primeira página</h1><button className="workspace-primary-button" type="button" onClick={() => createPage("document", null)}><Plus size={15} /> Nova página</button></main>}
