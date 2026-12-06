@@ -4,7 +4,7 @@ import { ArrowUpRight, ChevronDown, ChevronRight, FileText, ImagePlus, Link, Pal
 import type { ContentBlock, Page } from "./model";
 import "./EditorExtensions.css";
 
-const MAX_IMAGE_BYTES = 512 * 1024;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGE_DATA_LENGTH = Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 64;
 const IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
@@ -142,7 +142,7 @@ export function ImageBlock({ block, onChange, onInsertAfter }: ExtensionBlockPro
       return;
     }
     if (file.size > MAX_IMAGE_BYTES) {
-      setError("A imagem precisa ter no máximo 512 KB para caber no backup local.");
+      setError("A imagem precisa ter no máximo 20 MB.");
       return;
     }
     setLoading(true);
@@ -160,10 +160,10 @@ export function ImageBlock({ block, onChange, onInsertAfter }: ExtensionBlockPro
 
   return (
     <div className="editor-extension-block editor-image-block" onKeyDown={(event) => insertOnShortcut(event, onInsertAfter)}>
-      {imageData ? <img className="editor-local-image" src={imageData} alt={block.caption || block.text || "Imagem enviada"} /> : <div className="editor-image-placeholder"><ImagePlus size={25} /><strong>Adicionar imagem</strong><span>PNG, JPEG, WebP ou GIF · até 512 KB</span><span>O arquivo fica salvo neste navegador e no backup JSON.</span></div>}
+      {imageData ? <img className="editor-local-image" src={imageData} alt={block.caption || block.text || "Imagem enviada"} /> : <div className="editor-image-placeholder"><ImagePlus size={25} /><strong>Adicionar imagem</strong><span>PNG, JPEG, WebP ou GIF · até 20 MB</span><span>O arquivo fica salvo neste navegador e no backup JSON.</span></div>}
       <div className="editor-image-actions">
         <label className={`editor-upload-label${loading ? " is-loading" : ""}`} htmlFor={fileInputId}><ImagePlus size={13} /> {loading ? "Carregando..." : imageData ? "Substituir imagem" : "Escolher imagem"}</label>
-        <input id={fileInputId} className="editor-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Enviar imagem local de até 512 KB" disabled={loading} onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = ""; }} />
+        <input id={fileInputId} className="editor-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Enviar imagem local de até 20 MB" disabled={loading} onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file); event.target.value = ""; }} />
         {imageData && <button className="editor-extension-danger" type="button" onClick={() => onChange({ imageData: undefined })}><Trash2 size={13} /> Remover imagem</button>}
       </div>
       {error && <p className="editor-extension-error" role="alert">{error}</p>}

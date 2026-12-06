@@ -36,7 +36,7 @@ const COMMANDS: BlockCommand[] = [
   { label: "Destaque", shortcut: "callout", description: "Realce uma anotação útil.", type: "callout" },
   { label: "Código", shortcut: "code", description: "Adicione um bloco de código.", type: "code" },
   { label: "Gravação de reunião", shortcut: "meet", description: "Prepare a pauta, grave o microfone e registre ações localmente.", type: "meeting" },
-  { label: "Imagem", shortcut: "image", description: "Envie uma imagem local de até 512 KB e adicione uma legenda.", type: "image" },
+  { label: "Imagem", shortcut: "image", description: "Envie uma imagem local de até 20 MB e adicione uma legenda.", type: "image" },
   { label: "Favorito da web", shortcut: "bookmark", description: "Guarde um endereço da web em um cartão.", type: "bookmark" },
   { label: "Link para página", shortcut: "link", description: "Vincule e abra outra página deste workspace.", type: "pageLink" },
   { label: "Divisor", shortcut: "divider", description: "Separe seções com uma linha.", type: "divider" },

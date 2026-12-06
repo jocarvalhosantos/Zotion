@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDownWideNarrow,
   BarChart3,
@@ -44,8 +45,72 @@ type ViewKind = DatabaseViewLayout;
 type ChartStyle = "Bar" | "Donut";
 type DatabaseTableGroup = { id: string; label: string; rows: DatabaseRow[]; subgroups?: DatabaseTableGroup[] };
 
+/** Bases acima deste tamanho usam rolagem virtual na visão de tabela. */
+const VIRTUAL_TABLE_THRESHOLD = 50;
+const VIRTUAL_ROW_HEIGHT = 45;
+
 const STATUS_LABELS: Record<TaskStatus, string> = { "Not started": "Não iniciada", "In progress": "Em andamento", Done: "Concluída" };
 const PRIORITY_LABELS: Record<Priority, string> = { Low: "Baixa", Medium: "Média", High: "Alta" };
+
+/** Acionadores da linha, estáveis entre renders para o memo funcionar (lidos de um ref interno). */
+interface DatabaseRowApi {
+  updateRow: (id: string, update: Partial<DatabaseRow>) => void;
+  updatePropertyValue: (row: DatabaseRow, property: DatabaseProperty, value: DatabasePropertyValue) => void;
+  removeRow: (id: string) => void;
+  openRowPage: (rowId: string) => void;
+}
+
+function virtualPropertyCell(row: DatabaseRow, property: DatabaseProperty, properties: DatabaseProperty[], allPages: Page[], api: DatabaseRowApi) {
+  const value = row.properties?.[property.id] ?? null;
+  const ariaLabel = `${property.name} · ${row.title}`;
+  if (property.type === "Relation") {
+    const targetPage = allPages.find((candidate) => candidate.id === property.relationDatabaseId);
+    const targetRows = targetPage?.rows ?? [];
+    const selectedIds = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
+    const selectedTitles = targetRows.filter((targetRow) => selectedIds.includes(targetRow.id)).map((targetRow) => targetRow.title);
+    return <details className="relation-cell"><summary title={selectedTitles.join(", ")}>{selectedTitles.join(", ") || "Vincular página"}</summary><div className="relation-cell-options">{targetRows.map((targetRow) => <label key={targetRow.id}><input type="checkbox" checked={selectedIds.includes(targetRow.id)} onChange={(event) => api.updatePropertyValue(row, property, event.target.checked ? [...selectedIds, targetRow.id] : selectedIds.filter((id) => id !== targetRow.id))} /><span>{targetRow.title || "Sem título"}</span></label>)}{targetRows.length === 0 && <small>Essa base ainda não tem páginas.</small>}</div></details>;
+  }
+  if (property.type === "Rollup") {
+    const text = rowPropertyDisplayText(row, property, properties, allPages);
+    return <span className="rollup-value" title={`${property.name}: ${text}`}>{text || "—"}</span>;
+  }
+  if (property.type === "Formula") {
+    const text = rowPropertyDisplayText(row, property, properties, allPages);
+    return <span className={`rollup-value ${text.startsWith("Erro:") ? "formula-error" : ""}`} title={`${property.name}: ${text}`}>{text || "—"}</span>;
+  }
+  if (property.type === "Created" || property.type === "LastEdited") {
+    const text = rowPropertyDisplayText(row, property, properties, allPages);
+    return <span className="rollup-value" title={`${property.name}: ${text}`}>{text}</span>;
+  }
+  if (property.type === "Checkbox") return <input className="property-checkbox" type="checkbox" checked={value === true} onChange={(event) => api.updatePropertyValue(row, property, event.target.checked)} aria-label={ariaLabel} />;
+  if (property.type === "Number") return <input className="cell-text" type="number" value={typeof value === "number" ? value : ""} onChange={(event) => api.updatePropertyValue(row, property, event.target.value === "" ? null : Number(event.target.value))} aria-label={ariaLabel} placeholder="Número" />;
+  if (property.type === "Date") return <input className="cell-date" type="date" value={typeof value === "string" ? value : ""} onChange={(event) => api.updatePropertyValue(row, property, event.target.value || null)} aria-label={ariaLabel} />;
+  if (property.type === "Select") return <select className="custom-select" value={typeof value === "string" ? value : ""} onChange={(event) => api.updatePropertyValue(row, property, event.target.value || null)} aria-label={ariaLabel}><option value="">Sem valor</option>{[...new Set([...(property.options ?? []), ...(typeof value === "string" && value ? [value] : [])])].map((option) => <option key={option} value={option}>{option}</option>)}</select>;
+  if (property.type === "Multi-select") return <input className="cell-text" value={Array.isArray(value) ? value.join(", ") : ""} onChange={(event) => api.updatePropertyValue(row, property, event.target.value.split(",").map((item) => item.trim()).filter(Boolean))} aria-label={ariaLabel} placeholder="Separar por vírgulas" />;
+  const inputType = property.type === "URL" ? "url" : property.type === "Email" ? "email" : property.type === "Phone" ? "tel" : "text";
+  return <input className="cell-text" type={inputType} value={typeof value === "string" ? value : ""} onChange={(event) => api.updatePropertyValue(row, property, event.target.value)} aria-label={ariaLabel} placeholder={PROPERTY_TYPE_LABELS[property.type]} />;
+}
+
+/** Linha da tabela virtualizada: memoizada para não recalcular fórmulas/rollups de linha intacta. */
+const DatabaseVirtualRow = memo(function DatabaseVirtualRow({ row, properties, allPages, api, refCallback }: {
+  row: DatabaseRow;
+  properties: DatabaseProperty[];
+  allPages: Page[];
+  api: DatabaseRowApi;
+  refCallback?: (element: HTMLTableRowElement | null) => void;
+}) {
+  return <tr ref={refCallback ? (element) => refCallback(element) : undefined}>
+    <td className="title-column"><button type="button" className="row-page-icon" title="Abrir página da linha" aria-label={`Abrir página de ${row.title || "sem título"}`} onClick={() => api.openRowPage(row.id)}>{row.icon ?? "▱"}</button><input data-row-title={row.id} className="cell-title" value={row.title} onChange={(event) => api.updateRow(row.id, { title: event.target.value })} aria-label="Nome da tarefa" /></td>
+    <td><select className={`status-select status-${row.status.toLowerCase().replaceAll(" ", "-")}`} value={row.status} onChange={(event) => api.updateRow(row.id, { status: event.target.value as TaskStatus })} aria-label="Status da tarefa">{STATUS_OPTIONS.map((status) => <option key={status} value={status}>{STATUS_LABELS[status]}</option>)}</select></td>
+    <td><select className={`priority-select priority-${row.priority.toLowerCase()}`} value={row.priority} onChange={(event) => api.updateRow(row.id, { priority: event.target.value as Priority })} aria-label="Prioridade da tarefa">{PRIORITY_OPTIONS.map((priority) => <option key={priority} value={priority}>{PRIORITY_LABELS[priority]}</option>)}</select></td>
+    <td><input className="cell-date" type="date" value={row.startDate ?? ""} onChange={(event) => api.updateRow(row.id, { startDate: event.target.value })} aria-label="Data de início" /></td>
+    <td><input className="cell-date" type="date" value={row.dueDate} onChange={(event) => api.updateRow(row.id, { dueDate: event.target.value })} aria-label="Prazo" /></td>
+    <td><input className="cell-text" value={row.assignee} onChange={(event) => api.updateRow(row.id, { assignee: event.target.value })} placeholder="Atribuir" aria-label="Responsável" /></td>
+    <td><input className="cell-text" value={row.category} onChange={(event) => api.updateRow(row.id, { category: event.target.value })} placeholder="Adicionar categoria" aria-label="Categoria" /></td>
+    {properties.map((property) => <td key={property.id}>{virtualPropertyCell(row, property, properties, allPages, api)}</td>)}
+    <td className="row-actions"><button type="button" title="Excluir linha" aria-label={`Excluir ${row.title}`} onClick={() => api.removeRow(row.id)}><Trash2 size={14} /></button></td>
+  </tr>;
+});
 const VIEW_LABELS: Record<ViewKind, string> = { Table: "Tabela", Board: "Quadro", List: "Lista", Calendar: "Calendário", Gallery: "Galeria", Timeline: "Linha do tempo", Chart: "Gráfico", Form: "Formulário" };
 const DEFAULT_DATABASE_VIEW = createDefaultDatabaseView();
 const VIEW_LAYOUTS: ViewKind[] = ["Table", "Board", "List", "Calendar", "Gallery", "Timeline", "Chart", "Form"];
@@ -429,6 +494,15 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
     }));
   }, [visibleRows, activeView.groupPropertyId, activeView.subGroupPropertyId, filterProperties]);
 
+  const tableParentRef = useRef<HTMLDivElement>(null);
+  const tableVirtualizationActive = view === "Table" && !tableGroups && visibleRows.length > VIRTUAL_TABLE_THRESHOLD;
+  const tableVirtualizer = useVirtualizer({
+    count: tableVirtualizationActive ? visibleRows.length : 0,
+    getScrollElement: () => tableParentRef.current,
+    estimateSize: () => VIRTUAL_ROW_HEIGHT,
+    overscan: 12,
+  });
+
   const updateActiveView = (update: Partial<DatabaseViewSettings>) => {
     onUpdateViews(databaseViews.map((candidate) => candidate.id === activeView.id ? { ...candidate, ...update } : candidate));
   };
@@ -721,6 +795,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
       updatedAt: now,
     };
     onUpdateRows([...rows, newRow]);
+    if (view === "Table" && !tableGroups && rows.length >= VIRTUAL_TABLE_THRESHOLD) tableVirtualizer.scrollToIndex(rows.length, { align: "end" });
     requestAnimationFrame(() => {
       const input = document.querySelector<HTMLInputElement>(`[data-row-title="${newRow.id}"]`);
       input?.focus();
@@ -872,18 +947,24 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
   const rowPage = rows.find((row) => row.id === rowPageId) ?? null;
   const openRowPage = (rowId: string) => setRowPageId(rowId);
   const renderRowIcon = (row: DatabaseRow) => <button type="button" className="row-page-icon" title="Abrir página da linha" aria-label={`Abrir página de ${row.title || "sem título"}`} onClick={() => openRowPage(row.id)}>{row.icon ?? "▱"}</button>;
-  const renderTableRow = (row: DatabaseRow): ReactNode => <tr key={row.id}>
-    <td className="title-column">{renderRowIcon(row)}<input data-row-title={row.id} className="cell-title" value={row.title} onChange={(event) => updateRow(row.id, { title: event.target.value })} aria-label="Nome da tarefa" /></td>
-    <td><select className={`status-select status-${row.status.toLowerCase().replaceAll(" ", "-")}`} value={row.status} onChange={(event) => updateRow(row.id, { status: event.target.value as TaskStatus })} aria-label="Status da tarefa">{STATUS_OPTIONS.map((status) => <option key={status} value={status}>{STATUS_LABELS[status]}</option>)}</select></td>
-    <td><select className={`priority-select priority-${row.priority.toLowerCase()}`} value={row.priority} onChange={(event) => updateRow(row.id, { priority: event.target.value as Priority })} aria-label="Prioridade da tarefa">{PRIORITY_OPTIONS.map((priority) => <option key={priority} value={priority}>{PRIORITY_LABELS[priority]}</option>)}</select></td>
-    <td><input className="cell-date" type="date" value={row.startDate ?? ""} onChange={(event) => updateRow(row.id, { startDate: event.target.value })} aria-label="Data de início" /></td>
-    <td><input className="cell-date" type="date" value={row.dueDate} onChange={(event) => updateRow(row.id, { dueDate: event.target.value })} aria-label="Prazo" /></td>
-    <td><input className="cell-text" value={row.assignee} onChange={(event) => updateRow(row.id, { assignee: event.target.value })} placeholder="Atribuir" aria-label="Responsável" /></td>
-    <td><input className="cell-text" value={row.category} onChange={(event) => updateRow(row.id, { category: event.target.value })} placeholder="Adicionar categoria" aria-label="Categoria" /></td>
-    {properties.map((property) => <td key={property.id}>{renderPropertyCell(row, property)}</td>)}
-    <td className="row-actions"><button type="button" title="Excluir linha" aria-label={`Excluir ${row.title}`} onClick={() => removeRow(row.id)}><Trash2 size={14} /></button></td>
-  </tr>;
   const tableColSpan = 8 + properties.length;
+
+  const rowApiRef = useRef<DatabaseRowApi | null>(null);
+  rowApiRef.current = { updateRow, updatePropertyValue, removeRow, openRowPage };
+  const rowApi = useMemo<DatabaseRowApi>(() => ({
+    updateRow: (id, update) => rowApiRef.current?.updateRow(id, update),
+    updatePropertyValue: (row, property, value) => rowApiRef.current?.updatePropertyValue(row, property, value),
+    removeRow: (id) => rowApiRef.current?.removeRow(id),
+    openRowPage: (rowId) => rowApiRef.current?.openRowPage(rowId),
+  }), []);
+
+  const virtualRows = tableVirtualizationActive ? tableVirtualizer.getVirtualItems() : [];
+  const virtualTotal = tableVirtualizationActive ? tableVirtualizer.getTotalSize() : 0;
+  const virtualFirstStart = virtualRows.length > 0 ? virtualRows[0].start : 0;
+  const virtualLastEnd = virtualRows.length > 0 ? virtualRows[virtualRows.length - 1].end : 0;
+  const renderVirtualRow = (row: DatabaseRow) => (
+    <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} />
+  );
 
   return (
     <section className="database-view" aria-label={`${page.title} database`}>
@@ -1024,7 +1105,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
 
       <div className="database-content">
         {view === "Table" && (
-          <div className="database-table-scroll">
+          <div ref={tableParentRef} className={tableVirtualizationActive ? "database-table-scroll is-virtual" : "database-table-scroll"}>
             <table className="database-table">
               <thead>
                 <tr>
@@ -1046,11 +1127,17 @@ export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRo
                     ...(group.subgroups
                       ? group.subgroups.flatMap((subgroup) => [
                         <tr className="database-group-row database-subgroup-row" key={`subgroup-${group.id}-${subgroup.id}`}><td colSpan={tableColSpan}><strong>{subgroup.label}</strong><span>{subgroup.rows.length}</span></td></tr>,
-                        ...subgroup.rows.map(renderTableRow),
+                        ...subgroup.rows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} />),
                       ])
-                      : group.rows.map(renderTableRow)),
+                      : group.rows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} />)),
                   ])
-                  : visibleRows.map(renderTableRow)}
+                  : tableVirtualizationActive
+                    ? <>
+                        {virtualFirstStart > 0 && <tr className="virtual-spacer-row" aria-hidden="true"><td colSpan={tableColSpan} style={{ height: virtualFirstStart, padding: 0, border: 0 }} /></tr>}
+                        {virtualRows.map((item) => renderVirtualRow(visibleRows[item.index]))}
+                        {virtualLastEnd < virtualTotal && <tr className="virtual-spacer-row" aria-hidden="true"><td colSpan={tableColSpan} style={{ height: virtualTotal - virtualLastEnd, padding: 0, border: 0 }} /></tr>}
+                      </>
+                    : visibleRows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} />)}
               </tbody>
             </table>
             {visibleRows.length === 0 && <EmptyRows query={query} onAdd={() => addRow()} />}

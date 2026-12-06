@@ -11,7 +11,8 @@ import { deletePageRevisions, savePageRevision, transferPageRevisions } from "./
 import { exportPageMarkdown } from "./pageExport";
 import { markdownToPage } from "./templates";
 import type { BuiltinTemplate } from "./templates";
-import { COVER_STYLES, LEGACY_STORAGE_KEY, LIBRARY_STORAGE_KEY, archivePageTree, clonePages, createBlankPage, createWorkspace, importWorkspaceLibrary, loadWorkspaceLibrary, movePageAcrossWorkspaces, movePageWithinWorkspace, normalizeWorkspace, pageTreeIds, purgePageTree, restorePageTree, trashPageTree, visiblePages } from "./workspaces";
+import { readLibraryJson, supportsLibraryStore, writeLibraryJson } from "./libraryStore";
+import { COVER_STYLES, LEGACY_STORAGE_KEY, LIBRARY_STORAGE_KEY, archivePageTree, clonePages, createBlankPage, createWorkspace, importWorkspaceLibrary, loadWorkspaceLibrary, movePageAcrossWorkspaces, movePageWithinWorkspace, normalizeWorkspace, pageTreeIds, parseWorkspaceLibrary, purgePageTree, restorePageTree, trashPageTree, visiblePages } from "./workspaces";
 import type { PageTemplate, StoredWorkspace, WorkspaceLibrary } from "./workspaces";
 import { MovePageDialog, NewWorkspaceDialog, PageCollectionDialog, TemplateGallery, WorkspaceHome, WorkspaceSettingsDialog } from "./WorkspacePanels";
 import "./App.css";
@@ -59,6 +60,8 @@ function App() {
   const [boot] = useState(bootLibrary);
   const [library, setLibrary] = useState<WorkspaceLibrary>(boot.library);
   const [loadError, setLoadError] = useState(boot.error);
+  const [hydrated, setHydrated] = useState(!supportsLibraryStore());
+  const hydratedRef = useRef(hydrated);
   const libraryRef = useRef(library);
   const workspace = library.workspaces.find((item) => item.id === library.activeWorkspaceId) ?? library.workspaces[0];
   const setWorkspace = useCallback((update: StoredWorkspace | ((current: StoredWorkspace) => StoredWorkspace)) => {
@@ -97,21 +100,65 @@ function App() {
   const contentUnavailable = Boolean(currentPage?.deletedAt || currentPage?.archivedAt || areaArchived);
   const readOnly = Boolean(currentPage?.locked || contentUnavailable);
 
+  // IndexedDB é a fonte da verdade; localStorage é cache de leitura e fallback.
   useEffect(() => {
-    if (loadError) return;
+    hydratedRef.current = hydrated;
+  }, [hydrated]);
+
+  useEffect(() => {
+    if (loadError || supportsLibraryStore() === false) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const idbJson = await readLibraryJson();
+        if (cancelled) return;
+        if (idbJson) {
+          try {
+            const fromStore = parseWorkspaceLibrary(idbJson);
+            setLibrary(fromStore);
+            setPersistedLibrary(fromStore);
+          } catch { /* Registro corrompido: mantém a cópia do cache. */ }
+        } else {
+          const localJson = window.localStorage.getItem(LIBRARY_STORAGE_KEY);
+          if (localJson) {
+            try { await writeLibraryJson(localJson); } catch { /* Migração melhor esforço; o cache continua valendo. */ }
+          }
+        }
+      } catch { /* Falha de runtime do IDB: segue no modo localStorage. */ }
+      finally { if (!cancelled) setHydrated(true); }
+    })();
+    return () => { cancelled = true; };
+  }, [loadError]);
+
+  useEffect(() => {
+    if (loadError || !hydrated) return;
     const timer = window.setTimeout(() => {
-      try { window.localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(library)); setPersistedLibrary(library); setSaveFailed(false); }
-      catch { setSaveFailed(true); }
+      const json = JSON.stringify(library);
+      void (async () => {
+        try {
+          await writeLibraryJson(json);
+          setPersistedLibrary(library);
+          setSaveFailed(false);
+        } catch {
+          setSaveFailed(true);
+        }
+        try { window.localStorage.setItem(LIBRARY_STORAGE_KEY, json); } catch { /* Cache melhor esforço: quota cheia não perde dados, o IDB tem a versão. */ }
+      })();
     }, 280);
     return () => window.clearTimeout(timer);
-  }, [library, loadError]);
+  }, [library, loadError, hydrated]);
 
   useEffect(() => {
     libraryRef.current = library;
   }, [library]);
 
   useEffect(() => {
-    const flush = () => { if (!loadError) { try { window.localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(libraryRef.current)); } catch { /* The visible save indicator reports quota errors. */ } } };
+    const flush = () => {
+      if (loadError || !hydratedRef.current) return;
+      const json = JSON.stringify(libraryRef.current);
+      try { window.localStorage.setItem(LIBRARY_STORAGE_KEY, json); } catch { /* Cache melhor esforço. */ }
+      void writeLibraryJson(json).catch(() => {});
+    };
     window.addEventListener("pagehide", flush);
     return () => window.removeEventListener("pagehide", flush);
   }, [loadError]);

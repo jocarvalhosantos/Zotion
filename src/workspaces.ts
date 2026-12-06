@@ -123,22 +123,25 @@ export function normalizeWorkspace(value: unknown, fallbackId = "workspace-legac
   };
 }
 
+/** Parse e normalização puros da biblioteca salva (localStorage ou IndexedDB). */
+export function parseWorkspaceLibrary(json: string): WorkspaceLibrary {
+  const parsed: unknown = JSON.parse(json);
+  if (!isObject(parsed) || parsed.version !== 2 || !Array.isArray(parsed.workspaces) || parsed.workspaces.length === 0) throw new Error("A biblioteca salva está incompleta. Importe um backup para recuperar seus dados.");
+  const workspaces = parsed.workspaces.map((item) => normalizeWorkspace(item, makeId("workspace")));
+  if (new Set(workspaces.map((workspace) => workspace.id)).size !== workspaces.length) throw new Error("A biblioteca contém workspaces repetidos.");
+  return {
+    version: 2,
+    activeWorkspaceId: workspaces.some((workspace) => workspace.id === parsed.activeWorkspaceId && !workspace.archivedAt)
+      ? asString(parsed.activeWorkspaceId)
+      : (workspaces.find((workspace) => !workspace.archivedAt) ?? workspaces[0]).id,
+    profileName: asString(parsed.profileName, "Você"),
+    workspaces,
+  };
+}
+
 export function loadWorkspaceLibrary(storage: Pick<Storage, "getItem">): WorkspaceLibrary {
   const stored = storage.getItem(LIBRARY_STORAGE_KEY);
-  if (stored) {
-    const parsed: unknown = JSON.parse(stored);
-    if (!isObject(parsed) || parsed.version !== 2 || !Array.isArray(parsed.workspaces) || parsed.workspaces.length === 0) throw new Error("A biblioteca salva está incompleta. Importe um backup para recuperar seus dados.");
-    const workspaces = parsed.workspaces.map((item) => normalizeWorkspace(item, makeId("workspace")));
-    if (new Set(workspaces.map((workspace) => workspace.id)).size !== workspaces.length) throw new Error("A biblioteca contém workspaces repetidos.");
-    return {
-      version: 2,
-      activeWorkspaceId: workspaces.some((workspace) => workspace.id === parsed.activeWorkspaceId && !workspace.archivedAt)
-        ? asString(parsed.activeWorkspaceId)
-        : (workspaces.find((workspace) => !workspace.archivedAt) ?? workspaces[0]).id,
-      profileName: asString(parsed.profileName, "Você"),
-      workspaces,
-    };
-  }
+  if (stored) return parseWorkspaceLibrary(stored);
   const legacy = storage.getItem(LEGACY_STORAGE_KEY);
   const first = normalizeWorkspace(legacy ? JSON.parse(legacy) : createInitialWorkspace());
   return { version: 2, activeWorkspaceId: first.id, profileName: "Você", workspaces: [first] };
