@@ -201,6 +201,7 @@ function App() {
       }
       // S4: Lixeira e Arquivadas são rotas deep-link (#dialog=trash|archive).
       if (dialogParam === "trash" || dialogParam === "archive") setDialog(dialogParam);
+      else setDialog(null);
     };
     visitHash();
     window.addEventListener("hashchange", visitHash); window.addEventListener("popstate", visitHash);
