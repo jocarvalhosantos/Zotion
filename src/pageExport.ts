@@ -1,6 +1,6 @@
-import { evaluateFormula, formatFormulaValue } from "./formulas";
-import type { FormulaEvaluation, FormulaValue } from "./formulas";
-import type { ContentBlock, DatabaseProperty, DatabasePropertyValue, DatabaseRow, Page } from "./model";
+import { formatFormulaValue } from "./formulas";
+import { BUILTIN_DATABASE_PROPERTIES, evaluateFormula, evaluateRollup, getRowValue, propertyValueText } from "./database";
+import type { ContentBlock, DatabaseProperty, DatabaseRow, Page } from "./model";
 
 function inline(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/([`*_{}[\]<>])/g, "\\$1");
@@ -60,58 +60,18 @@ function blockToMarkdown(block: ContentBlock, number: number): string {
   }
 }
 
-const BUILTIN_PROPERTIES: DatabaseProperty[] = [
-  { id: "title", name: "Nome", type: "Text" },
-  { id: "status", name: "Status", type: "Select" },
-  { id: "priority", name: "Prioridade", type: "Select" },
-  { id: "startDate", name: "Início", type: "Date" },
-  { id: "dueDate", name: "Prazo", type: "Date" },
-  { id: "assignee", name: "Responsável", type: "Person" },
-  { id: "category", name: "Categoria", type: "Text" },
-];
-
-function rowValue(row: DatabaseRow, property: DatabaseProperty): DatabasePropertyValue {
-  switch (property.id) {
-    case "title": return row.title;
-    case "status": return row.status;
-    case "priority": return row.priority;
-    case "startDate": return row.startDate || "";
-    case "dueDate": return row.dueDate;
-    case "assignee": return row.assignee;
-    case "category": return row.category;
-    default: return row.properties?.[property.id] ?? null;
-  }
-}
-
-function databaseMarkdown(page: Page): string {
-  const properties = [...BUILTIN_PROPERTIES, ...(page.databaseProperties ?? []).filter((property) => !BUILTIN_PROPERTIES.some((builtin) => builtin.id === property.id))];
-  const calculateFormula = (row: DatabaseRow, property: DatabaseProperty, stack: string[] = []): FormulaEvaluation => {
-    if (stack.includes(property.id)) return { error: "Referência circular" };
-    return evaluateFormula(property.formulaExpression ?? "", (name): FormulaValue => {
-      const target = properties.find((candidate) => candidate.name.toLocaleLowerCase("pt-BR") === name.trim().toLocaleLowerCase("pt-BR"));
-      if (!target) throw new Error(`Propriedade não encontrada: ${name}`);
-      if (target.type === "Rollup") throw new Error("Rollup requer a base vinculada");
-      if (target.type === "Formula") {
-        const result = calculateFormula(row, target, [...stack, property.id]);
-        if ("error" in result) throw new Error(result.error);
-        return result.value;
-      }
-      return rowValue(row, target);
-    });
-  };
+function databaseMarkdown(page: Page, allPages: Page[]): string {
+  const properties = [...BUILTIN_DATABASE_PROPERTIES, ...(page.databaseProperties ?? []).filter((property) => !BUILTIN_DATABASE_PROPERTIES.some((builtin) => builtin.id === property.id))];
   const displayValue = (row: DatabaseRow, property: DatabaseProperty): string => {
     if (property.type === "Formula") {
-      const result = calculateFormula(row, property);
+      const result = evaluateFormula(row, property, properties, allPages);
       return "error" in result ? `Erro: ${result.error}` : formatFormulaValue(result.value);
     }
-    if (property.type === "Rollup") return "(cálculo na base vinculada)";
+    if (property.type === "Rollup") return evaluateRollup(row, property, properties, allPages) || "(cálculo na base vinculada)";
     if (property.id === "status") return ({ "Not started": "Não iniciada", "In progress": "Em andamento", Done: "Concluída" })[row.status];
     if (property.id === "priority") return ({ Low: "Baixa", Medium: "Média", High: "Alta" })[row.priority];
-    const value = rowValue(row, property);
-    if (value === null) return "";
-    if (Array.isArray(value)) return value.join(", ");
-    if (typeof value === "boolean") return value ? "Sim" : "Não";
-    return String(value);
+    if (property.type === "Created" || property.type === "LastEdited") return propertyValueText(getRowValue(row, property), "Date");
+    return propertyValueText(getRowValue(row, property), property.type);
   };
   const rows = (page.rows ?? []).map((row) => `| ${properties.map((property) => tableCell(displayValue(row, property))).join(" | ")} |`);
   const parts = [`| ${properties.map((property) => tableCell(property.name)).join(" | ")} |\n| ${properties.map(() => "---").join(" | ")} |${rows.length ? `\n${rows.join("\n")}` : ""}`];
@@ -126,22 +86,22 @@ function databaseMarkdown(page: Page): string {
   return parts.join("\n\n");
 }
 
-export function pageToMarkdown(page: Page): string {
+export function pageToMarkdown(page: Page, allPages: Page[] = []): string {
   const parts = [`# ${inline(page.title || "Sem título")}`];
   let number = 0;
   for (const block of page.blocks) {
     number = block.type === "numbered" ? number + 1 : 0;
     parts.push(blockToMarkdown(block, number));
   }
-  if (page.kind === "database") parts.push(databaseMarkdown(page));
+  if (page.kind === "database") parts.push(databaseMarkdown(page, allPages));
   if (page.comments?.length) {
     parts.push(`## Comentários locais\n\n${page.comments.map((comment) => `- **${inline(comment.author)}** · ${comment.createdAt}${comment.resolved ? " · Resolvido" : ""}${comment.parentId ? " · Resposta" : ""}\n\n${quote(comment.text)}`).join("\n\n")}`);
   }
   return `${parts.filter((part) => part.trim()).join("\n\n")}\n`;
 }
 
-export function exportPageMarkdown(page: Page): void {
-  const text = pageToMarkdown(page);
+export function exportPageMarkdown(page: Page, allPages: Page[] = []): void {
+  const text = pageToMarkdown(page, allPages);
   const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");

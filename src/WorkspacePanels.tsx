@@ -9,7 +9,7 @@ import { BUILTIN_TEMPLATES } from "./templates";
 import type { BuiltinTemplate } from "./templates";
 import "./WorkspacePanels.css";
 
-function Modal({ title, children, onClose, wide = false }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
+export function Modal({ title, children, onClose, wide = false }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
   return <div className="workspace-dialog-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) onClose(); }}>
     <section className={"workspace-dialog" + (wide ? " workspace-dialog-wide" : "")} role="dialog" aria-modal="true" aria-label={title}>
       <header className="workspace-dialog-header"><h2>{title}</h2><button className="icon-button" type="button" aria-label="Fechar janela" onClick={onClose}><X size={18} /></button></header>

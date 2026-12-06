@@ -85,7 +85,7 @@ export function normalizeWorkspace(value: unknown, fallbackId = "workspace-legac
       rows: item.kind === "database" ? (Array.isArray(item.rows) ? item.rows : []).map((row) => {
         if (!isObject(row) || typeof row.id !== "string") throw new Error("Uma linha da base de dados está incompleta.");
         if (row.properties !== undefined && !isObject(row.properties)) throw new Error("Uma linha contém propriedades inválidas.");
-        return { ...row, title: asString(row.title), status: asString(row.status, "Not started"), priority: asString(row.priority, "Medium"), dueDate: asString(row.dueDate), assignee: asString(row.assignee), category: asString(row.category) };
+        return { ...row, title: asString(row.title), status: asString(row.status, "Not started"), priority: asString(row.priority, "Medium"), dueDate: asString(row.dueDate), assignee: asString(row.assignee), category: asString(row.category), createdAt: asString(row.createdAt, now()), updatedAt: asString(row.updatedAt, asString(row.createdAt, now())) };
       }) : undefined,
       comments: Array.isArray(item.comments) ? item.comments.filter((comment) => isObject(comment) && typeof comment.text === "string" && typeof comment.id === "string").map((comment) => ({ ...comment, author: asString(comment.author, "Você"), createdAt: asString(comment.createdAt, now()) })) : [],
       createdAt: asString(item.createdAt, now()),

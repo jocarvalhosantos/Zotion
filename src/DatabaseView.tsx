@@ -22,8 +22,22 @@ import {
 } from "lucide-react";
 import { PRIORITY_OPTIONS, STATUS_OPTIONS, createDefaultDatabaseView, makeId } from "./model";
 import type { DatabaseFilterGroup, DatabaseFilterNode, DatabaseFilterOperator, DatabaseFilterRule, DatabaseProperty, DatabasePropertyType, DatabasePropertyValue, DatabaseRow, DatabaseSortRule, DatabaseViewLayout, DatabaseViewSettings, Page, Priority, RollupFunction, TaskStatus } from "./model";
-import { evaluateFormula, formatFormulaValue, validateFormula } from "./formulas";
-import type { FormulaEvaluation, FormulaValue } from "./formulas";
+import { validateFormula } from "./formulas";
+import {
+  BUILTIN_DATABASE_PROPERTIES,
+  evaluateFormula,
+  formatDate,
+  formulaToDatabaseValue,
+  getRowValue,
+  isEmptyValue,
+  isNumericProperty,
+  parseLocaleNumber,
+  propertyDisplayText as rowPropertyDisplayText,
+  propertyValueText,
+} from "./database";
+import { Modal } from "./WorkspacePanels";
+import { BlockEditor } from "./BlockEditor";
+import { PageCommentsPanel } from "./PagePanels";
 
 type ViewKind = DatabaseViewLayout;
 type ChartStyle = "Bar" | "Donut";
@@ -34,7 +48,7 @@ const PRIORITY_LABELS: Record<Priority, string> = { Low: "Baixa", Medium: "Médi
 const VIEW_LABELS: Record<ViewKind, string> = { Table: "Tabela", Board: "Quadro", List: "Lista", Calendar: "Calendário", Gallery: "Galeria", Timeline: "Linha do tempo", Chart: "Gráfico", Form: "Formulário" };
 const DEFAULT_DATABASE_VIEW = createDefaultDatabaseView();
 const VIEW_LAYOUTS: ViewKind[] = ["Table", "Board", "List", "Calendar", "Gallery", "Timeline", "Chart", "Form"];
-const PROPERTY_TYPES: DatabasePropertyType[] = ["Text", "Number", "Select", "Multi-select", "Date", "Checkbox", "URL", "Email", "Phone", "Person", "Relation", "Rollup", "Formula"];
+const PROPERTY_TYPES: DatabasePropertyType[] = ["Text", "Number", "Select", "Multi-select", "Date", "Checkbox", "URL", "Email", "Phone", "Person", "Relation", "Rollup", "Formula", "Created", "LastEdited"];
 const PROPERTY_TYPE_LABELS: Record<DatabasePropertyType, string> = {
   Text: "Texto",
   Number: "Número",
@@ -74,58 +88,19 @@ const ROLLUP_FUNCTION_LABELS: Record<RollupFunction, string> = {
 };
 const ROLLUP_COMMON_FUNCTIONS: RollupFunction[] = ["Show original", "Show unique values", "Count all", "Count values", "Count unique values", "Count empty", "Count not empty", "Percent empty", "Percent not empty"];
 const ROLLUP_NUMBER_FUNCTIONS: RollupFunction[] = ["Sum", "Average", "Median", "Min", "Max", "Range"];
-const ROLLUP_NUMERIC_FUNCTIONS: RollupFunction[] = ["Count all", "Count values", "Count unique values", "Count empty", "Count not empty", "Percent empty", "Percent not empty", ...ROLLUP_NUMBER_FUNCTIONS];
 const ROLLUP_DATE_FUNCTIONS: RollupFunction[] = ["Earliest date", "Latest date", "Date range"];
-const BUILTIN_DATABASE_PROPERTIES: DatabaseProperty[] = [
-  { id: "title", name: "Nome", type: "Text" },
-  { id: "status", name: "Status", type: "Select" },
-  { id: "priority", name: "Prioridade", type: "Select" },
-  { id: "startDate", name: "Início", type: "Date" },
-  { id: "dueDate", name: "Prazo", type: "Date" },
-  { id: "assignee", name: "Responsável", type: "Person" },
-  { id: "category", name: "Categoria", type: "Text" },
-];
 interface DatabaseViewProps {
   page: Page;
   allPages: Page[];
+  profileName?: string;
   onUpdateRows: (rows: DatabaseRow[]) => void;
   onUpdateProperties: (properties: DatabaseProperty[]) => void;
   onUpdateViews: (views: DatabaseViewSettings[]) => void;
   onUpdateActiveViewId: (viewId: string) => void;
 }
 
-function formatDate(value: string): string {
-  if (!value) return "Sem data";
-  const date = new Date(`${value}T12:00:00`);
-  return date.toLocaleDateString("pt-BR", { month: "short", day: "numeric" });
-}
-
 function toDateInputValue(date: Date): string {
   return `${date.getFullYear()}-${`${date.getMonth() + 1}`.padStart(2, "0")}-${`${date.getDate()}`.padStart(2, "0")}`;
-}
-
-function propertyValueText(value: DatabasePropertyValue, type: DatabasePropertyType): string {
-  if (value === null || value === "") return "";
-  if (Array.isArray(value)) return value.join(", ");
-  if (typeof value === "boolean") return value ? "Sim" : "Não";
-  if (typeof value === "number") return value.toLocaleString("pt-BR");
-  if (type === "Date") return formatDate(value);
-  return value;
-}
-
-function getRowPropertyValue(row: DatabaseRow, propertyId: string): DatabasePropertyValue {
-  if (propertyId === "title") return row.title;
-  if (propertyId === "status") return row.status;
-  if (propertyId === "priority") return row.priority;
-  if (propertyId === "startDate") return row.startDate || null;
-  if (propertyId === "dueDate") return row.dueDate || null;
-  if (propertyId === "assignee") return row.assignee || null;
-  if (propertyId === "category") return row.category || null;
-  return row.properties?.[propertyId] ?? null;
-}
-
-function isEmptyPropertyValue(value: DatabasePropertyValue): boolean {
-  return value === null || value === "" || (Array.isArray(value) && value.length === 0);
 }
 
 const FILTER_OPERATOR_LABELS: Record<DatabaseFilterOperator, string> = {
@@ -141,31 +116,18 @@ const FILTER_OPERATOR_LABELS: Record<DatabaseFilterOperator, string> = {
   "on-or-after": "é nesta data ou depois",
 };
 
-function isNumericProperty(property: DatabaseProperty): boolean {
-  return property.type === "Number" || (property.type === "Rollup" && ROLLUP_NUMERIC_FUNCTIONS.includes(property.rollupFunction ?? "Count all"));
-}
-
 function getFilterOperators(property: DatabaseProperty): DatabaseFilterOperator[] {
   const emptyOperators: DatabaseFilterOperator[] = ["is-empty", "is-not-empty"];
   if (property.type === "Formula") return ["is", "is-not", "contains", "does-not-contain", "greater-than", "less-than", "on-or-before", "on-or-after", ...emptyOperators];
   if (isNumericProperty(property)) {
     return ["is", "is-not", "greater-than", "less-than", ...emptyOperators];
   }
-  if (property.type === "Date") {
+  if (property.type === "Date" || property.type === "Created" || property.type === "LastEdited") {
     return ["is", "is-not", "on-or-before", "on-or-after", ...emptyOperators];
   }
   if (property.type === "Select" || property.type === "Checkbox") return ["is", "is-not", ...emptyOperators];
   if (property.type === "Multi-select" || property.type === "Relation") return ["contains", "does-not-contain", ...emptyOperators];
   return ["contains", "does-not-contain", "is", "is-not", ...emptyOperators];
-}
-
-function parseLocaleNumber(value: string | number): number {
-  if (typeof value === "number") return value;
-  const normalized = value.trim().replace(/%$/, "");
-  if (!normalized) return Number.NaN;
-  if (normalized.includes(",")) return Number(normalized.replace(/\./g, "").replace(",", "."));
-  const thousandsGrouped = /^-?\d{1,3}(?:\.\d{3})+$/.test(normalized);
-  return Number(thousandsGrouped ? normalized.replace(/\./g, "") : normalized);
 }
 
 function updateFilterTree(nodes: DatabaseFilterNode[], id: string, update: (node: DatabaseFilterNode) => DatabaseFilterNode): DatabaseFilterNode[] {
@@ -207,7 +169,7 @@ function getCalendarMonth(date: Date, amount: number): Date {
   return new Date(date.getFullYear(), date.getMonth() + amount, 1);
 }
 
-export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties, onUpdateViews, onUpdateActiveViewId }: DatabaseViewProps) {
+export function DatabaseView({ page, allPages, profileName = "Você", onUpdateRows, onUpdateProperties, onUpdateViews, onUpdateActiveViewId }: DatabaseViewProps) {
   const databaseViews = useMemo(() => {
     const storedViews = page.databaseViews?.length ? page.databaseViews : [DEFAULT_DATABASE_VIEW];
     return storedViews.map((storedView) => ({
@@ -241,6 +203,7 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
   const [viewSettingsOpen, setViewSettingsOpen] = useState(false);
   const [viewName, setViewName] = useState("");
   const [viewLayout, setViewLayout] = useState<ViewKind>("Table");
+  const [rowPageId, setRowPageId] = useState<string | null>(null);
   const [propertyName, setPropertyName] = useState("");
   const [propertyType, setPropertyType] = useState<DatabasePropertyType>("Text");
   const [propertyOptions, setPropertyOptions] = useState("");
@@ -253,7 +216,7 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
   const rows = page.rows ?? [];
   const properties = page.databaseProperties ?? [];
   const filterProperties = [...BUILTIN_DATABASE_PROPERTIES, ...properties];
-  const formFields = filterProperties.filter((property) => property.type !== "Rollup" && property.type !== "Formula");
+  const formFields = filterProperties.filter((property) => !["Rollup", "Formula", "Created", "LastEdited"].includes(property.type));
 
   const getFormQuestion = (propertyId: string) => {
     const storedQuestion = activeView.formQuestions?.[propertyId];
@@ -293,114 +256,9 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
     ? rollupFunction
     : availableRollupFunctions[0] ?? "Count all";
 
-  const calculateRollup = (row: DatabaseRow, property: DatabaseProperty): string => {
-    const relationProperty = properties.find((candidate) => candidate.id === property.rollupRelationPropertyId && candidate.type === "Relation");
-    if (!relationProperty) return "";
-    const targetPage = allPages.find((candidate) => candidate.id === relationProperty.relationDatabaseId && candidate.kind === "database");
-    if (!targetPage) return "";
-    const relationValue = row.properties?.[relationProperty.id] ?? null;
-    const linkedIds = Array.isArray(relationValue) ? relationValue : typeof relationValue === "string" ? [relationValue] : [];
-    const linkedRows = (targetPage.rows ?? []).filter((targetRow) => linkedIds.includes(targetRow.id));
-    const calculation = property.rollupFunction ?? "Count all";
-    if (calculation === "Show original") return linkedRows.map((linkedRow) => linkedRow.title || "Sem título").join(", ");
+  const calculateFormula = (row: DatabaseRow, property: DatabaseProperty, stack: string[] = []) => evaluateFormula(row, property, filterProperties, allPages, stack);
 
-    const targetProperty = [
-      ...BUILTIN_DATABASE_PROPERTIES,
-      ...(targetPage.databaseProperties ?? []).filter((candidate) => candidate.type !== "Relation" && candidate.type !== "Rollup" && candidate.type !== "Formula"),
-    ].find((candidate) => candidate.id === property.rollupTargetPropertyId);
-    if (!targetProperty) return "";
-    const values = linkedRows.map((linkedRow) => getRowPropertyValue(linkedRow, targetProperty.id));
-    const populatedValues = values.filter((value) => !isEmptyPropertyValue(value));
-    const flattenedValues = populatedValues.flatMap((value) => Array.isArray(value) ? value : value === null ? [] : [value]);
-    const uniqueValues = [...new Map(flattenedValues.map((value) => [`${typeof value}:${String(value)}`, value])).values()];
-    const displayValues = (items: Array<string | number | boolean>) => items.map((value) => propertyValueText(value, targetProperty.type)).join(", ");
-    const numericValues = populatedValues.filter((value): value is number => typeof value === "number");
-    const sortedNumbers = [...numericValues].sort((a, b) => a - b);
-    const dateValues = populatedValues.filter((value): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value)));
-    const sortedDates = [...dateValues].sort();
-    const emptyCount = values.length - populatedValues.length;
-    const numberResult = (value: number) => Number.isInteger(value) ? value.toLocaleString("pt-BR") : value.toLocaleString("pt-BR", { maximumFractionDigits: 2 });
-
-    if (calculation === "Show unique values") return displayValues(uniqueValues);
-    if (calculation === "Count all") return numberResult(values.length);
-    if (calculation === "Count values" || calculation === "Count not empty") return numberResult(populatedValues.length);
-    if (calculation === "Count unique values") return numberResult(uniqueValues.length);
-    if (calculation === "Count empty") return numberResult(emptyCount);
-    if (calculation === "Percent empty") return `${numberResult(values.length ? emptyCount / values.length * 100 : 0)}%`;
-    if (calculation === "Percent not empty") return `${numberResult(values.length ? populatedValues.length / values.length * 100 : 0)}%`;
-    if (calculation === "Sum") return numberResult(numericValues.reduce((sum, value) => sum + value, 0));
-    if (calculation === "Average") return numberResult(numericValues.length ? numericValues.reduce((sum, value) => sum + value, 0) / numericValues.length : 0);
-    if (calculation === "Median") {
-      if (sortedNumbers.length === 0) return "0";
-      const middle = Math.floor(sortedNumbers.length / 2);
-      return numberResult(sortedNumbers.length % 2 ? sortedNumbers[middle] : (sortedNumbers[middle - 1] + sortedNumbers[middle]) / 2);
-    }
-    if (calculation === "Min") return numberResult(sortedNumbers[0] ?? 0);
-    if (calculation === "Max") return numberResult(sortedNumbers.at(-1) ?? 0);
-    if (calculation === "Range") return numberResult((sortedNumbers.at(-1) ?? 0) - (sortedNumbers[0] ?? 0));
-    if (calculation === "Earliest date") return sortedDates[0] ? propertyValueText(sortedDates[0], "Date") : "";
-    if (calculation === "Latest date") return sortedDates.at(-1) ? propertyValueText(sortedDates.at(-1)!, "Date") : "";
-    if (calculation === "Date range") {
-      if (sortedDates.length === 0) return "";
-      const elapsedDays = Math.round((Date.parse(sortedDates.at(-1)!) - Date.parse(sortedDates[0])) / 86400000);
-      return `${numberResult(elapsedDays)} ${elapsedDays === 1 ? "dia" : "dias"}`;
-    }
-    return "";
-  };
-
-  const calculateFormula = (row: DatabaseRow, property: DatabaseProperty, stack: string[] = []): FormulaEvaluation => {
-    if (stack.includes(property.id)) return { error: "Dependência circular entre fórmulas." };
-    if (!property.formulaExpression?.trim()) return { value: null };
-    const nextStack = [...stack, property.id];
-    return evaluateFormula(property.formulaExpression, (name): FormulaValue => {
-      const target = filterProperties.find((candidate) => candidate.name.toLocaleLowerCase("pt-BR") === name.trim().toLocaleLowerCase("pt-BR"));
-      if (!target) throw new Error(`A propriedade “${name}” não existe nesta base.`);
-      if (target.type === "Formula") {
-        const result = calculateFormula(row, target, nextStack);
-        if ("error" in result) throw new Error(result.error);
-        return result.value;
-      }
-      if (target.type === "Rollup") {
-        const value = calculateRollup(row, target);
-        if (ROLLUP_NUMERIC_FUNCTIONS.includes(target.rollupFunction ?? "Count all")) {
-          const number = parseLocaleNumber(value);
-          return Number.isNaN(number) ? null : number;
-        }
-        return value;
-      }
-      return getRowPropertyValue(row, target.id);
-    });
-  };
-
-  const formulaToDatabaseValue = (value: FormulaValue): DatabasePropertyValue => {
-    if (Array.isArray(value)) {
-      const flattened: FormulaValue[] = [];
-      const addValues = (items: FormulaValue[]) => {
-        for (const item of items) {
-          if (Array.isArray(item)) addValues(item);
-          else flattened.push(item);
-        }
-      };
-      addValues(value);
-      return flattened.map((item) => formatFormulaValue(item));
-    }
-    return value;
-  };
-
-  const propertyDisplayText = (row: DatabaseRow, property: DatabaseProperty): string => {
-    const value = row.properties?.[property.id] ?? null;
-    if (property.type === "Relation") {
-      const targetPage = allPages.find((candidate) => candidate.id === property.relationDatabaseId);
-      const ids = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
-      return ids.map((id) => targetPage?.rows?.find((targetRow) => targetRow.id === id)?.title ?? "").filter(Boolean).join(", ");
-    }
-    if (property.type === "Rollup") return calculateRollup(row, property);
-    if (property.type === "Formula") {
-      const result = calculateFormula(row, property);
-      return "error" in result ? `Erro: ${result.error}` : formatFormulaValue(result.value);
-    }
-    return propertyValueText(value, property.type);
-  };
+  const propertyDisplayText = (row: DatabaseRow, property: DatabaseProperty): string => rowPropertyDisplayText(row, property, properties, allPages);
 
   const getFilterValue = (row: DatabaseRow, property: DatabaseProperty): DatabasePropertyValue => {
     if (property.type === "Relation" || property.type === "Rollup") return propertyDisplayText(row, property);
@@ -408,14 +266,14 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
       const result = calculateFormula(row, property);
       return "error" in result ? `Erro: ${result.error}` : formulaToDatabaseValue(result.value);
     }
-    return getRowPropertyValue(row, property.id);
+    return getRowValue(row, property);
   };
 
   const matchesFilter = (row: DatabaseRow, filter: DatabaseFilterRule): boolean => {
     const property = filterProperties.find((candidate) => candidate.id === filter.propertyId);
     if (!property) return true;
     const rawValue = getFilterValue(row, property);
-    const empty = isEmptyPropertyValue(rawValue);
+    const empty = isEmptyValue(rawValue);
     if (filter.operator === "is-empty") return empty;
     if (filter.operator === "is-not-empty") return !empty;
     if (empty) return false;
@@ -460,8 +318,8 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
       if (filter.operator === "on-or-before") return comparison <= 0;
       if (filter.operator === "on-or-after") return comparison >= 0;
     }
-    if (property.type === "Date" && (filter.operator === "on-or-before" || filter.operator === "on-or-after")) {
-      const actual = String(rawValue);
+    if ((property.type === "Date" || property.type === "Created" || property.type === "LastEdited") && (filter.operator === "on-or-before" || filter.operator === "on-or-after")) {
+      const actual = String(rawValue).slice(0, 10);
       return filter.operator === "on-or-before" ? actual <= filter.value : actual >= filter.value;
     }
     return false;
@@ -507,8 +365,8 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
         if (!sortProperty) continue;
         const aValue = getFilterValue(a, sortProperty);
         const bValue = getFilterValue(b, sortProperty);
-        const aEmpty = isEmptyPropertyValue(aValue);
-        const bEmpty = isEmptyPropertyValue(bValue);
+        const aEmpty = isEmptyValue(aValue);
+        const bEmpty = isEmptyValue(bValue);
         if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
         let order = 0;
         if (sortProperty.type === "Select" || sortProperty.type === "Multi-select") {
@@ -738,7 +596,8 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
   const hasFilterGroups = (activeView.filterGroups ?? []).length > 0;
 
   const updateRow = (id: string, update: Partial<DatabaseRow>) => {
-    onUpdateRows(rows.map((row) => (row.id === id ? { ...row, ...update } : row)));
+    const timestamp = new Date().toISOString();
+    onUpdateRows(rows.map((row) => (row.id === id ? { ...row, ...update, createdAt: row.createdAt ?? timestamp, updatedAt: timestamp } : row)));
   };
 
   const createProperty = (event: FormEvent<HTMLFormElement>) => {
@@ -832,6 +691,10 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
       const text = propertyDisplayText(row, property);
       return <span className={`rollup-value ${text.startsWith("Erro:") ? "formula-error" : ""}`} title={`${property.name}: ${text}`}>{text || "—"}</span>;
     }
+    if (property.type === "Created" || property.type === "LastEdited") {
+      const text = propertyDisplayText(row, property);
+      return <span className="rollup-value" title={`${property.name}: ${text}`}>{text}</span>;
+    }
     if (property.type === "Checkbox") return <input className="property-checkbox" type="checkbox" checked={value === true} onChange={(event) => updatePropertyValue(row, property, event.target.checked)} aria-label={ariaLabel} />;
     if (property.type === "Number") return <input className="cell-text" type="number" value={typeof value === "number" ? value : ""} onChange={(event) => updatePropertyValue(row, property, event.target.value === "" ? null : Number(event.target.value))} aria-label={ariaLabel} placeholder="Número" />;
     if (property.type === "Date") return <input className="cell-date" type="date" value={typeof value === "string" ? value : ""} onChange={(event) => updatePropertyValue(row, property, event.target.value || null)} aria-label={ariaLabel} />;
@@ -842,6 +705,7 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
   };
 
   const addRow = (status: TaskStatus = "Not started") => {
+    const now = new Date().toISOString();
     const newRow: DatabaseRow = {
       id: makeId("row"),
       title: "Nova tarefa",
@@ -851,6 +715,8 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
       dueDate: "",
       assignee: "",
       category: "",
+      createdAt: now,
+      updatedAt: now,
     };
     onUpdateRows([...rows, newRow]);
     requestAnimationFrame(() => {
@@ -885,6 +751,7 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
     if (property.type === "Number") return <input className="database-form-control" type="number" value={typeof value === "number" ? value : ""} onChange={(event) => changeFormValue(property.id, event.target.value === "" ? null : Number(event.target.value))} aria-label={ariaLabel} placeholder="Número" />;
     if (property.type === "Date") return <input className="database-form-control" type="date" value={textValue} onChange={(event) => changeFormValue(property.id, event.target.value)} aria-label={ariaLabel} />;
     if (property.type === "Select") return <select className="database-form-control" value={textValue} onChange={(event) => changeFormValue(property.id, event.target.value)} aria-label={ariaLabel}><option value="">Escolha uma opção</option>{property.options?.map((option) => <option key={option} value={option}>{option}</option>)}</select>;
+    if (property.type === "Created" || property.type === "LastEdited") return <span className="database-form-help">Preenchida automaticamente pela base de dados.</span>;
     if (property.type === "Multi-select" || property.type === "Relation") {
       const selectedValues = Array.isArray(value) ? value.map(String) : [];
       const options = property.type === "Relation"
@@ -913,8 +780,9 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
       return typeof value === "string" ? value : "";
     };
     const rowProperties = Object.fromEntries(properties
-      .filter((property) => property.type !== "Rollup" && property.type !== "Formula")
+      .filter((property) => !["Rollup", "Formula", "Created", "LastEdited"].includes(property.type))
       .map((property) => [property.id, formValues[property.id] ?? (property.type === "Checkbox" ? false : property.type === "Multi-select" || property.type === "Relation" ? [] : null)]));
+    const now = new Date().toISOString();
     const newRow: DatabaseRow = {
       id: makeId("row"),
       title: valueAsString("title").trim(),
@@ -925,6 +793,8 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
       assignee: valueAsString("assignee"),
       category: valueAsString("category"),
       properties: rowProperties,
+      createdAt: now,
+      updatedAt: now,
     };
     onUpdateRows([...rows, newRow]);
     setFormValues({});
@@ -997,8 +867,11 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
       return `${chartColors[index % chartColors.length]} ${start}% ${chartCursor}%`;
     }).join(", ")})`
     : "conic-gradient(var(--surface-soft) 0% 100%)";
+  const rowPage = rows.find((row) => row.id === rowPageId) ?? null;
+  const openRowPage = (rowId: string) => setRowPageId(rowId);
+  const renderRowIcon = (row: DatabaseRow) => <button type="button" className="row-page-icon" title="Abrir página da linha" aria-label={`Abrir página de ${row.title || "sem título"}`} onClick={() => openRowPage(row.id)}>{row.icon ?? "▱"}</button>;
   const renderTableRow = (row: DatabaseRow): ReactNode => <tr key={row.id}>
-    <td className="title-column"><span className="row-page-icon">▱</span><input data-row-title={row.id} className="cell-title" value={row.title} onChange={(event) => updateRow(row.id, { title: event.target.value })} aria-label="Nome da tarefa" /></td>
+    <td className="title-column">{renderRowIcon(row)}<input data-row-title={row.id} className="cell-title" value={row.title} onChange={(event) => updateRow(row.id, { title: event.target.value })} aria-label="Nome da tarefa" /></td>
     <td><select className={`status-select status-${row.status.toLowerCase().replaceAll(" ", "-")}`} value={row.status} onChange={(event) => updateRow(row.id, { status: event.target.value as TaskStatus })} aria-label="Status da tarefa">{STATUS_OPTIONS.map((status) => <option key={status} value={status}>{STATUS_LABELS[status]}</option>)}</select></td>
     <td><select className={`priority-select priority-${row.priority.toLowerCase()}`} value={row.priority} onChange={(event) => updateRow(row.id, { priority: event.target.value as Priority })} aria-label="Prioridade da tarefa">{PRIORITY_OPTIONS.map((priority) => <option key={priority} value={priority}>{PRIORITY_LABELS[priority]}</option>)}</select></td>
     <td><input className="cell-date" type="date" value={row.startDate ?? ""} onChange={(event) => updateRow(row.id, { startDate: event.target.value })} aria-label="Data de início" /></td>
@@ -1118,6 +991,7 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
               <form className="database-property-form" onSubmit={createProperty}>
                 <label>Nome<input value={propertyName} onChange={(event) => setPropertyName(event.target.value)} placeholder="Ex.: Orçamento" aria-label="Nome da propriedade" /></label>
                 <label>Tipo<select value={propertyType} onChange={(event) => setPropertyType(event.target.value as DatabasePropertyType)} aria-label="Tipo da propriedade">{PROPERTY_TYPES.map((type) => <option key={type} value={type}>{PROPERTY_TYPE_LABELS[type]}</option>)}</select></label>
+                {(propertyType === "Created" || propertyType === "LastEdited") && <p className="database-property-help">Este campo é preenchido automaticamente pela base de dados e não pode ser editado manualmente.</p>}
                 {propertyType === "Formula" && <label>Expressão<textarea value={formulaExpression} onChange={(event) => { setFormulaExpression(event.target.value); setPropertyError(""); }} placeholder={'prop("Estimativa") * 1.1'} aria-label="Expressão da fórmula" rows={3} /><small>Use prop("Nome") para consultar um campo; há funções de texto, matemática e datas.</small></label>}
                 {propertyError && <p className="database-property-error" role="alert">{propertyError}</p>}
                 {(propertyType === "Select" || propertyType === "Multi-select") && <label>Opções<input value={propertyOptions} onChange={(event) => setPropertyOptions(event.target.value)} placeholder="Alto, Médio, Baixo" aria-label="Opções separadas por vírgula" /></label>}
@@ -1185,7 +1059,7 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
         {view === "List" && (
           <div className="database-list">
             {visibleRows.map((row) => <div className="database-list-row" key={row.id}>
-              <span className="row-page-icon">▱</span><input className="cell-title" value={row.title} onChange={(event) => updateRow(row.id, { title: event.target.value })} aria-label="Nome da tarefa" />
+              {renderRowIcon(row)}<input className="cell-title" value={row.title} onChange={(event) => updateRow(row.id, { title: event.target.value })} aria-label="Nome da tarefa" />
               <select className={`status-select status-${row.status.toLowerCase().replaceAll(" ", "-")}`} value={row.status} onChange={(event) => updateRow(row.id, { status: event.target.value as TaskStatus })} aria-label="Status da tarefa">{STATUS_OPTIONS.map((status) => <option key={status} value={status}>{STATUS_LABELS[status]}</option>)}</select>
               <span className={`priority-chip priority-${row.priority.toLowerCase()}`}>{PRIORITY_LABELS[row.priority]}</span>
               <span className="list-date">{formatDate(row.dueDate)}</span>
@@ -1225,7 +1099,8 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
               return <section className="board-column" key={status} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); if (draggedRowId) updateRow(draggedRowId, { status }); setDraggedRowId(null); }}>
                 <header><span className={`board-status-dot status-dot-${status.toLowerCase().replaceAll(" ", "-")}`} /> <strong>{STATUS_LABELS[status]}</strong><span className="board-count">{statusRows.length}</span><button type="button" title={`Adicionar em ${STATUS_LABELS[status]}`} onClick={() => addRow(status)}><Plus size={15} /></button></header>
                 <div className="board-card-list">
-                  {statusRows.map((row) => <article className="board-card" key={row.id} draggable onDragStart={() => setDraggedRowId(row.id)} onDragEnd={() => setDraggedRowId(null)}>
+                  {statusRows.map((row) => <article className="board-card" key={row.id} draggable onDragStart={() => setDraggedRowId(row.id)} onDragEnd={() => setDraggedRowId(null)} onClick={(event) => { if ((event.target as HTMLElement).closest("input, select, button, a, details")) return; openRowPage(row.id); }}>
+                    {row.icon ? <span className="board-card-icon" aria-hidden="true">{row.icon}</span> : null}
                     <input className="board-card-title" value={row.title} onChange={(event) => updateRow(row.id, { title: event.target.value })} aria-label="Nome da tarefa" />
                     {row.category && <span className="board-category">{row.category}</span>}
                     {properties.some((property) => propertyDisplayText(row, property) !== "") && <div className="board-custom-properties">{properties.map((property) => {
@@ -1350,8 +1225,56 @@ export function DatabaseView({ page, allPages, onUpdateRows, onUpdateProperties,
         )}
       </div>
       <div className="database-footer"><span>{visibleRows.length} {visibleRows.length === 1 ? "página" : "páginas"}</span><span>·</span><button type="button" onClick={() => { setQuery(""); updateActiveView({ filters: [], filterGroups: [], filterMatch: "AND", sorts: [], sortPropertyId: "", sortDirection: "Ascending" }); }}>Limpar filtros e ordenação</button></div>
+      {rowPage && <RowPageModal
+        key={rowPage.id}
+        row={rowPage}
+        properties={properties}
+        allPages={allPages}
+        profileName={profileName}
+        onUpdate={(update) => updateRow(rowPage.id, update)}
+        onClose={() => setRowPageId(null)}
+      />}
     </section>
   );
+}
+
+const ROW_PAGE_ICONS = ["📄", "✅", "🚀", "🎯", "⭐", "💡", "📌", "🔥", "🧠", "📝", "📊", "📅", "🔒", "🚧", "🏆", "🎉", "🌱", "🧪", "💬", "➕", "🔖", "⚠️", "❗", "ℹ️"];
+
+/** Página de uma linha da base: ícone, painel de propriedades, descrição em blocos e comentários. */
+function RowPageModal({ row, properties, allPages, profileName, onUpdate, onClose }: {
+  row: DatabaseRow;
+  properties: DatabaseProperty[];
+  allPages: Page[];
+  profileName: string;
+  onUpdate: (update: Partial<DatabaseRow>) => void;
+  onClose: () => void;
+}) {
+  const pseudoPage: Page = {
+    id: row.id,
+    title: row.title,
+    icon: row.icon || "📄",
+    kind: "document",
+    parentId: null,
+    blocks: row.blocks ?? [],
+    comments: row.comments ?? [],
+    createdAt: row.createdAt ?? new Date(0).toISOString(),
+    updatedAt: row.updatedAt ?? new Date(0).toISOString(),
+  };
+  return <Modal title="Página da linha" onClose={onClose} wide>
+    <div className="row-page workspace-dialog-body">
+      <div className="row-page-header">
+        <div className="row-page-icon-picker" role="group" aria-label="Ícone da página da linha">
+          {ROW_PAGE_ICONS.map((icon) => <button key={icon} type="button" className={row.icon === icon ? "selected" : ""} aria-label={`Usar ícone ${icon}`} aria-pressed={row.icon === icon} onClick={() => onUpdate({ icon })}>{icon}</button>)}
+        </div>
+        <h3 className="row-page-title">{row.title || "Sem título"}</h3>
+      </div>
+      <div className="row-page-properties" role="list" aria-label="Propriedades da linha">
+        {[...BUILTIN_DATABASE_PROPERTIES, ...properties].map((property) => <div className="row-page-property" role="listitem" key={property.id}><span>{property.name}</span><strong title={rowPropertyDisplayText(row, property, properties, allPages)}>{rowPropertyDisplayText(row, property, properties, allPages) || "—"}</strong></div>)}
+      </div>
+      <div className="row-page-section"><h4>Descrição</h4><BlockEditor blocks={row.blocks ?? []} onChange={(blocks) => onUpdate({ blocks })} /></div>
+      <div className="row-page-section"><PageCommentsPanel page={pseudoPage} author={profileName} onUpdate={(patch) => { if (patch.comments !== undefined) onUpdate({ comments: patch.comments }); }} onClose={onClose} /></div>
+    </div>
+  </Modal>;
 }
 
 function EmptyRows({ query, onAdd }: { query: string; onAdd: () => void }) {
