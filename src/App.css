@@ -362,6 +362,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .database-form-label span { color: var(--red); }
 .database-form-help { margin: -2px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; white-space: pre-wrap; }
 .database-form-control { width: 100%; min-height: 38px; padding: 8px 10px; color: var(--text); border: 1px solid var(--border-strong); border-radius: 6px; outline: 0; background: var(--surface); font: inherit; font-size: 12px; }
+.database-form-date-range { display: flex; align-items: center; gap: 6px; width: 100%; }
+.database-form-date-range > span { color: var(--faint); font-size: 12px; flex: 0 0 auto; }
 .database-form-control:focus { border-color: var(--accent); }
 .database-form-choice-list { display: grid; gap: 5px; }
 .database-form-choice-list label, .database-form-checkbox { display: flex; align-items: center; width: fit-content; min-height: 28px; gap: 8px; color: var(--text-soft); font-size: 11px; }
@@ -461,6 +463,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .cell-text { width: 100%; }
 .cell-text::placeholder { color: var(--faint); }
 .cell-date { width: 100%; max-width: 130px; height: 25px; padding: 2px 4px; color: var(--text-soft); border: 1px solid transparent; border-radius: 4px; background: transparent; font-size: 10px; }
+.cell-date-range { display: flex; align-items: center; gap: 2px; width: 100%; }
+.cell-date-range > span { color: var(--faint); font-size: 10px; flex: 0 0 auto; }
 .status-select, .priority-select { max-width: 100%; height: 23px; padding: 2px 7px; border: 0; border-radius: 4px; outline: 0; font-size: 10px; cursor: pointer; }
 .status-not-started { color: #666964; background: #eeefed; }
 .status-in-progress { color: #4b6eaa; background: #e8eef9; }

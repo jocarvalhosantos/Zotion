@@ -126,9 +126,17 @@ function GanttBar({ rowId, title, left, width, statusClass, dependencyMode, isDe
   );
 }
 
-function virtualPropertyCell(row: DatabaseRow, property: DatabaseProperty, properties: DatabaseProperty[], allPages: Page[], api: DatabaseRowApi) {
+function virtualPropertyCell(row: DatabaseRow, property: DatabaseProperty, properties: DatabaseProperty[], allPages: Page[], api: DatabaseRowApi, profileName: string) {
   const value = row.properties?.[property.id] ?? null;
   const ariaLabel = `${property.name} · ${row.title}`;
+  // C1: Criado por / Última edição por — preenchidos automaticamente com o autor da base.
+  if (property.type === "CreatedBy" || property.type === "LastEditedBy") {
+    return <span className="rollup-value" title={`${property.name}: ${profileName}`}>{profileName}</span>;
+  }
+  if (property.type === "DateRange") {
+    const range = splitDateRange(value);
+    return <div className="cell-date-range"><input className="cell-date" type="date" value={range.start} onChange={(event) => api.updatePropertyValue(row, property, joinDateRange(event.target.value, range.end))} aria-label={`${property.name} · início · ${row.title}`} /><span aria-hidden="true">—</span><input className="cell-date" type="date" value={range.end} onChange={(event) => api.updatePropertyValue(row, property, joinDateRange(range.start, event.target.value))} aria-label={`${property.name} · fim · ${row.title}`} /></div>;
+  }
   if (property.type === "Relation") {
     const targetPage = allPages.find((candidate) => candidate.id === property.relationDatabaseId);
     const targetRows = targetPage?.rows ?? [];
@@ -158,12 +166,13 @@ function virtualPropertyCell(row: DatabaseRow, property: DatabaseProperty, prope
 }
 
 /** Linha da tabela virtualizada: memoizada para não recalcular fórmulas/rollups de linha intacta. */
-const DatabaseVirtualRow = memo(function DatabaseVirtualRow({ row, properties, allPages, api, templates, refCallback }: {
+const DatabaseVirtualRow = memo(function DatabaseVirtualRow({ row, properties, allPages, api, templates, profileName, refCallback }: {
   row: DatabaseRow;
   properties: DatabaseProperty[];
   allPages: Page[];
   api: DatabaseRowApi;
   templates: DatabaseTemplateOption[];
+  profileName: string;
   refCallback?: (element: HTMLTableRowElement | null) => void;
 }) {
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
@@ -181,7 +190,7 @@ const DatabaseVirtualRow = memo(function DatabaseVirtualRow({ row, properties, a
     <td><input className="cell-date" type="date" value={row.dueDate} onChange={(event) => api.updateRow(row.id, { dueDate: event.target.value })} aria-label="Prazo" /></td>
     <td><input className="cell-text" value={row.assignee} onChange={(event) => api.updateRow(row.id, { assignee: event.target.value })} placeholder="Atribuir" aria-label="Responsável" /></td>
     <td><input className="cell-text" value={row.category} onChange={(event) => api.updateRow(row.id, { category: event.target.value })} placeholder="Adicionar categoria" aria-label="Categoria" /></td>
-    {properties.map((property) => <td key={property.id}>{virtualPropertyCell(row, property, properties, allPages, api)}</td>)}
+    {properties.map((property) => <td key={property.id}>{virtualPropertyCell(row, property, properties, allPages, api, profileName)}</td>)}
     <td className="row-actions">
       <button type="button" title="Criar página a partir da linha (modelo)" aria-label={`Criar página a partir de ${row.title} com modelo`} onClick={() => setTemplateMenuOpen((open) => !open)}><LayoutTemplate size={14} /></button>
       <button type="button" title="Excluir linha" aria-label={`Excluir ${row.title}`} onClick={() => api.removeRow(row.id)}><Trash2 size={14} /></button>
@@ -196,13 +205,14 @@ const DatabaseVirtualRow = memo(function DatabaseVirtualRow({ row, properties, a
 const VIEW_LABELS: Record<ViewKind, string> = { Table: "Tabela", Board: "Quadro", List: "Lista", Calendar: "Calendário", Gallery: "Galeria", Timeline: "Linha do tempo", Chart: "Gráfico", Form: "Formulário" };
 const DEFAULT_DATABASE_VIEW = createDefaultDatabaseView();
 const VIEW_LAYOUTS: ViewKind[] = ["Table", "Board", "List", "Calendar", "Gallery", "Timeline", "Chart", "Form"];
-const PROPERTY_TYPES: DatabasePropertyType[] = ["Text", "Number", "Select", "Multi-select", "Date", "Checkbox", "URL", "Email", "Phone", "Person", "Relation", "Rollup", "Formula", "Created", "LastEdited"];
+const PROPERTY_TYPES: DatabasePropertyType[] = ["Text", "Number", "Select", "Multi-select", "Date", "DateRange", "Checkbox", "URL", "Email", "Phone", "Person", "Relation", "Rollup", "Formula", "Created", "LastEdited", "CreatedBy", "LastEditedBy"];
 const PROPERTY_TYPE_LABELS: Record<DatabasePropertyType, string> = {
   Text: "Texto",
   Number: "Número",
   Select: "Seleção",
   "Multi-select": "Seleção múltipla",
   Date: "Data",
+  DateRange: "Intervalo de datas",
   Checkbox: "Caixa de seleção",
   URL: "URL",
   Email: "E-mail",
@@ -211,6 +221,8 @@ const PROPERTY_TYPE_LABELS: Record<DatabasePropertyType, string> = {
   Relation: "Relação",
   Created: "Criado em",
   LastEdited: "Última edição em",
+  CreatedBy: "Criado por",
+  LastEditedBy: "Última edição por",
   Rollup: "Rollup",
   Formula: "Fórmula",
 };
@@ -251,6 +263,18 @@ interface DatabaseViewProps {
 
 function toDateInputValue(date: Date): string {
   return `${date.getFullYear()}-${`${date.getMonth() + 1}`.padStart(2, "0")}-${`${date.getDate()}`.padStart(2, "0")}`;
+}
+
+/** C1: intervalo de datas é armazenado como "início|fim" (ISO) na linha. */
+function splitDateRange(value: DatabasePropertyValue): { start: string; end: string } {
+  if (typeof value !== "string") return { start: "", end: "" };
+  const [start = "", end = ""] = value.split("|");
+  return { start, end };
+}
+
+function joinDateRange(start: string, end: string): DatabasePropertyValue {
+  if (!start && !end) return null;
+  return `${start}|${end}`;
 }
 
 const FILTER_OPERATOR_LABELS: Record<DatabaseFilterOperator, string> = {
@@ -366,7 +390,9 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
   const rows = page.rows ?? [];
   const properties = page.databaseProperties ?? [];
   const filterProperties = [...BUILTIN_DATABASE_PROPERTIES, ...properties];
-  const formFields = filterProperties.filter((property) => !["Rollup", "Formula", "Created", "LastEdited"].includes(property.type));
+  // C1: Intervalo de datas e Criado por/Última edição por não entram em filtro/ordenação/agrupamento.
+  const filterableProperties = filterProperties.filter((property) => !["DateRange", "CreatedBy", "LastEditedBy"].includes(property.type));
+  const formFields = filterProperties.filter((property) => !["Rollup", "Formula", "Created", "LastEdited", "CreatedBy", "LastEditedBy"].includes(property.type));
 
   // S5: Escape fecha qualquer popover da base (filtro, ordenação, visualização,
   // criar visualização e gerenciador de propriedades), independentemente de
@@ -426,7 +452,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
 
   const calculateFormula = (row: DatabaseRow, property: DatabaseProperty, stack: string[] = []) => evaluateFormula(row, property, filterProperties, allPages, stack);
 
-  const propertyDisplayText = (row: DatabaseRow, property: DatabaseProperty): string => rowPropertyDisplayText(row, property, properties, allPages);
+  const propertyDisplayText = (row: DatabaseRow, property: DatabaseProperty): string => rowPropertyDisplayText(row, property, properties, allPages, profileName);
 
   const getFilterValue = (row: DatabaseRow, property: DatabaseProperty): DatabasePropertyValue => {
     if (property.type === "Relation" || property.type === "Rollup") return propertyDisplayText(row, property);
@@ -744,7 +770,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
       <select value={property.id} onChange={(event) => {
         const nextProperty = filterProperties.find((candidate) => candidate.id === event.target.value) ?? BUILTIN_DATABASE_PROPERTIES[0];
         updateFilter(filter.id, { propertyId: nextProperty.id, operator: getFilterOperators(nextProperty)[0], value: "" });
-      }} aria-label="Propriedade do filtro">{filterProperties.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}</select>
+      }} aria-label="Propriedade do filtro">{filterableProperties.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}</select>
       <select value={operator} onChange={(event) => updateFilter(filter.id, { operator: event.target.value as DatabaseFilterOperator })} aria-label="Operador do filtro">{operators.map((option) => <option key={option} value={option}>{FILTER_OPERATOR_LABELS[option]}</option>)}</select>
       {renderFilterValue({ ...filter, operator }, property)}
       <button type="button" className="database-filter-remove" aria-label="Remover filtro" title="Remover filtro" onClick={() => removeFilter(filter.id)}><Trash2 size={13} /></button>
@@ -853,6 +879,13 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
   const renderPropertyCell = (row: DatabaseRow, property: DatabaseProperty) => {
     const value = row.properties?.[property.id] ?? null;
     const ariaLabel = `${property.name} · ${row.title}`;
+    if (property.type === "CreatedBy" || property.type === "LastEditedBy") {
+      return <span className="rollup-value" title={`${property.name}: ${profileName}`}>{profileName}</span>;
+    }
+    if (property.type === "DateRange") {
+      const range = splitDateRange(value);
+      return <div className="cell-date-range"><input className="cell-date" type="date" value={range.start} onChange={(event) => updatePropertyValue(row, property, joinDateRange(event.target.value, range.end))} aria-label={`${property.name} · início · ${row.title}`} /><span aria-hidden="true">—</span><input className="cell-date" type="date" value={range.end} onChange={(event) => updatePropertyValue(row, property, joinDateRange(range.start, event.target.value))} aria-label={`${property.name} · fim · ${row.title}`} /></div>;
+    }
     if (property.type === "Relation") {
       const targetPage = allPages.find((candidate) => candidate.id === property.relationDatabaseId);
       const targetRows = targetPage?.rows ?? [];
@@ -929,8 +962,12 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
     if (property.type === "Checkbox") return <label className="database-form-checkbox"><input type="checkbox" checked={value === true} onChange={(event) => changeFormValue(property.id, event.target.checked)} aria-label={ariaLabel} /><span>Sim</span></label>;
     if (property.type === "Number") return <input className="database-form-control" type="number" value={typeof value === "number" ? value : ""} onChange={(event) => changeFormValue(property.id, event.target.value === "" ? null : Number(event.target.value))} aria-label={ariaLabel} placeholder="Número" />;
     if (property.type === "Date") return <input className="database-form-control" type="date" value={textValue} onChange={(event) => changeFormValue(property.id, event.target.value)} aria-label={ariaLabel} />;
+    if (property.type === "DateRange") {
+      const range = splitDateRange(textValue);
+      return <div className="database-form-date-range"><input className="database-form-control" type="date" value={range.start} onChange={(event) => changeFormValue(property.id, joinDateRange(event.target.value, range.end))} aria-label={`Início: ${property.name}`} /><span aria-hidden="true">—</span><input className="database-form-control" type="date" value={range.end} onChange={(event) => changeFormValue(property.id, joinDateRange(range.start, event.target.value))} aria-label={`Fim: ${property.name}`} /></div>;
+    }
     if (property.type === "Select") return <select className="database-form-control" value={textValue} onChange={(event) => changeFormValue(property.id, event.target.value)} aria-label={ariaLabel}><option value="">Escolha uma opção</option>{property.options?.map((option) => <option key={option} value={option}>{option}</option>)}</select>;
-    if (property.type === "Created" || property.type === "LastEdited") return <span className="database-form-help">Preenchida automaticamente pela base de dados.</span>;
+    if (property.type === "Created" || property.type === "LastEdited" || property.type === "CreatedBy" || property.type === "LastEditedBy") return <span className="database-form-help">Preenchida automaticamente pela base de dados.</span>;
     if (property.type === "Multi-select" || property.type === "Relation") {
       const selectedValues = Array.isArray(value) ? value.map(String) : [];
       const options = property.type === "Relation"
@@ -959,7 +996,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
       return typeof value === "string" ? value : "";
     };
     const rowProperties = Object.fromEntries(properties
-      .filter((property) => !["Rollup", "Formula", "Created", "LastEdited"].includes(property.type))
+      .filter((property) => !["Rollup", "Formula", "Created", "LastEdited", "CreatedBy", "LastEditedBy"].includes(property.type))
       .map((property) => [property.id, formValues[property.id] ?? (property.type === "Checkbox" ? false : property.type === "Multi-select" || property.type === "Relation" ? [] : null)]));
     const now = new Date().toISOString();
     const newRow: DatabaseRow = {
@@ -1166,7 +1203,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
   const virtualFirstStart = virtualRows.length > 0 ? virtualRows[0].start : 0;
   const virtualLastEnd = virtualRows.length > 0 ? virtualRows[virtualRows.length - 1].end : 0;
   const renderVirtualRow = (row: DatabaseRow) => (
-    <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} templates={pageTemplates} />
+    <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} templates={pageTemplates} profileName={profileName} />
   );
 
   return (
@@ -1224,7 +1261,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
                 {activeViewSorts.map((sort, index) => <div className="database-sort-rule" key={sort.id}>
                   <span className="database-sort-position">{index + 1}</span>
                   <select value={sort.propertyId} onChange={(event) => updateSort(sort.id, { propertyId: event.target.value })} aria-label={`Propriedade da ordenação ${index + 1}`}>
-                    {filterProperties.map((property) => <option key={property.id} value={property.id} disabled={activeViewSorts.some((other) => other.id !== sort.id && other.propertyId === property.id)}>{property.name}</option>)}
+                    {filterableProperties.map((property) => <option key={property.id} value={property.id} disabled={activeViewSorts.some((other) => other.id !== sort.id && other.propertyId === property.id)}>{property.name}</option>)}
                   </select>
                   <select value={sort.direction} onChange={(event) => updateSort(sort.id, { direction: event.target.value as "Ascending" | "Descending" })} aria-label={`Direção da ordenação ${index + 1}`}><option value="Ascending">Crescente</option><option value="Descending">Decrescente</option></select>
                   <button type="button" aria-label={`Mover ordenação ${index + 1} para cima`} title="Mover para cima" disabled={index === 0} onClick={() => moveSort(index, -1)}><ChevronUp size={14} /></button>
@@ -1264,7 +1301,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
                 <p className="database-form-settings-note">As respostas ficam salvas apenas neste navegador.</p>
               </>}
               {view === "Table" && <>
-                <label>Agrupar por<select value={activeView.groupPropertyId ?? ""} onChange={(event) => updateActiveView({ groupPropertyId: event.target.value, subGroupPropertyId: event.target.value && event.target.value !== activeView.subGroupPropertyId ? activeView.subGroupPropertyId : "" })} aria-label="Agrupar linhas por"><option value="">Sem agrupamento</option>{filterProperties.map((property) => <option key={property.id} value={property.id}>{property.name}</option>)}</select></label>
+                <label>Agrupar por<select value={activeView.groupPropertyId ?? ""} onChange={(event) => updateActiveView({ groupPropertyId: event.target.value, subGroupPropertyId: event.target.value && event.target.value !== activeView.subGroupPropertyId ? activeView.subGroupPropertyId : "" })} aria-label="Agrupar linhas por"><option value="">Sem agrupamento</option>{filterableProperties.map((property) => <option key={property.id} value={property.id}>{property.name}</option>)}</select></label>
                 {activeView.groupPropertyId && <label>Subgrupo por<select value={activeView.subGroupPropertyId ?? ""} onChange={(event) => updateActiveView({ subGroupPropertyId: event.target.value })} aria-label="Subagrupar linhas por"><option value="">Sem subgrupo</option>{filterProperties.filter((property) => property.id !== activeView.groupPropertyId).map((property) => <option key={property.id} value={property.id}>{property.name}</option>)}</select></label>}
               </>}
               <button className="database-view-delete" type="button" onClick={deleteActiveView} disabled={databaseViews.length <= 1}><Trash2 size={13} /> Excluir visualização</button>
@@ -1332,9 +1369,9 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
                     ...(group.subgroups
                       ? group.subgroups.flatMap((subgroup) => [
                         <tr className="database-group-row database-subgroup-row" key={`subgroup-${group.id}-${subgroup.id}`}><td colSpan={tableColSpan}><strong>{subgroup.label}</strong><span>{subgroup.rows.length}</span></td></tr>,
-                        ...subgroup.rows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} templates={pageTemplates} />),
+                        ...subgroup.rows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} templates={pageTemplates} profileName={profileName} />),
                       ])
-                      : group.rows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} templates={pageTemplates} />)),
+                      : group.rows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} templates={pageTemplates} profileName={profileName} />)),
                   ])
                   : tableVirtualizationActive
                     ? <>
@@ -1342,7 +1379,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
                         {virtualRows.map((item) => renderVirtualRow(visibleRows[item.index]))}
                         {virtualLastEnd < virtualTotal && <tr className="virtual-spacer-row" aria-hidden="true"><td colSpan={tableColSpan} style={{ height: virtualTotal - virtualLastEnd, padding: 0, border: 0 }} /></tr>}
                       </>
-                    : visibleRows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} templates={pageTemplates} />)}
+                    : visibleRows.map((row) => <DatabaseVirtualRow key={row.id} row={row} properties={properties} allPages={allPages} api={rowApi} templates={pageTemplates} profileName={profileName} />)}
               </tbody>
             </table>
             {visibleRows.length === 0 && <EmptyRows query={query} onAdd={() => addRow()} />}
@@ -1617,7 +1654,7 @@ function RowPageModal({ row, properties, allPages, profileName, onUpdate, onClos
         <h3 className="row-page-title">{row.title || "Sem título"}</h3>
       </div>
       <div className="row-page-properties" role="list" aria-label="Propriedades da linha">
-        {[...BUILTIN_DATABASE_PROPERTIES, ...properties].map((property) => <div className="row-page-property" role="listitem" key={property.id}><span>{property.name}</span><strong title={rowPropertyDisplayText(row, property, properties, allPages)}>{rowPropertyDisplayText(row, property, properties, allPages) || "—"}</strong></div>)}
+        {[...BUILTIN_DATABASE_PROPERTIES, ...properties].map((property) => <div className="row-page-property" role="listitem" key={property.id}><span>{property.name}</span><strong title={rowPropertyDisplayText(row, property, properties, allPages, profileName)}>{rowPropertyDisplayText(row, property, properties, allPages, profileName) || "—"}</strong></div>)}
       </div>
       <div className="row-page-section"><h4>Descrição</h4><BlockEditor blocks={row.blocks ?? []} onChange={(blocks) => onUpdate({ blocks })} /></div>
       <div className="row-page-section"><PageCommentsPanel page={pseudoPage} author={profileName} onUpdate={(patch) => { if (patch.comments !== undefined) onUpdate({ comments: patch.comments }); }} onClose={onClose} /></div>

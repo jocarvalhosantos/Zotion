@@ -7,6 +7,7 @@ import {
   normalizeStatus,
   parseLocaleNumber,
   propertyDisplayText,
+  propertyValueText,
   resolvePropertyByName,
 } from "./database";
 import type { DatabaseProperty, DatabaseRow, Page } from "./model";
@@ -107,6 +108,42 @@ describe("propertyDisplayText", () => {
     expect(created).not.toBe("—");
     expect(edited).not.toBe("—");
     expect(propertyDisplayText(makeRow(), { id: "criado", name: "Criado em", type: "Created" }, properties, [])).toBe("—");
+  });
+});
+
+describe("C1 — Intervalo de datas, autor e rollups", () => {
+  it("propertyValueText formata o intervalo armazenado como início|fim", () => {
+    expect(propertyValueText("2026-02-01|2026-02-10", "DateRange")).toBe("1 de fev. — 10 de fev.");
+    expect(propertyValueText("2026-02-01|", "DateRange")).toBe("1 de fev. —");
+    expect(propertyValueText("|2026-02-10", "DateRange")).toBe("— 10 de fev.");
+    expect(propertyValueText(null, "DateRange")).toBe("");
+  });
+
+  it("propertyDisplayText mostra o autor para Criado por / Última edição por", () => {
+    const row = makeRow({ createdAt: time, updatedAt: time });
+    const createdBy = propertyDisplayText(row, { id: "criadoPor", name: "Criado por", type: "CreatedBy" }, properties, [], "Jonas");
+    const editedBy = propertyDisplayText(row, { id: "editadoPor", name: "Última edição por", type: "LastEditedBy" }, properties, [], "Jonas");
+    expect(createdBy).toBe("Jonas");
+    expect(editedBy).toBe("Jonas");
+    expect(propertyDisplayText(row, { id: "criadoPor", name: "Criado por", type: "CreatedBy" }, properties, [])).toBe("Você");
+  });
+
+  it("rollup sobre propriedade de intervalo de datas continua funcionando", () => {
+    const rangeTarget = makePage("db3", {
+      rows: [
+        makeRow({ id: "a1", title: "A", properties: { janela: "2026-02-01|2026-02-10" } }),
+        makeRow({ id: "a2", title: "B" }),
+      ],
+      databaseProperties: [{ id: "janela", name: "Janela", type: "DateRange" }],
+    });
+    const rangeProps: DatabaseProperty[] = [
+      { id: "rel3", name: "Relação", type: "Relation", relationDatabaseId: "db3" },
+      { id: "rollJanela", name: "Janelas", type: "Rollup", rollupRelationPropertyId: "rel3", rollupTargetPropertyId: "janela", rollupFunction: "Count values" },
+    ];
+    const rangeRow = makeRow({ properties: { rel3: ["a1", "a2"] } });
+    expect(evaluateRollup(rangeRow, rangeProps[1], rangeProps, [rangeTarget])).toBe("1");
+    const showAll: DatabaseProperty = { id: "showJanela", name: "Tudo", type: "Rollup", rollupRelationPropertyId: "rel3", rollupTargetPropertyId: "janela", rollupFunction: "Count all" };
+    expect(evaluateRollup(rangeRow, showAll, rangeProps, [rangeTarget])).toBe("2");
   });
 });
 

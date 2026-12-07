@@ -83,7 +83,10 @@ export type DatabasePropertyType =
   | "Rollup"
   | "Formula"
   | "Created"
-  | "LastEdited";
+  | "LastEdited"
+  | "DateRange"
+  | "CreatedBy"
+  | "LastEditedBy";
 
 export type RollupFunction =
   | "Show original"

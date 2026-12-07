@@ -41,6 +41,14 @@ export function propertyValueText(value: DatabasePropertyValue | FormulaValue, t
   if (typeof value === "boolean") return value ? "Sim" : "Não";
   if (typeof value === "number") return value.toLocaleString("pt-BR");
   if (type === "Date") return formatDate(value);
+  if (type === "DateRange") {
+    // C1: intervalo é armazenado como "início|fim" (ISO) e exibido como "início — fim".
+    const [start, end] = String(value).split("|");
+    if (!start && !end) return "";
+    if (!start) return `— ${formatDate(end ?? "")}`;
+    if (!end) return `${formatDate(start)} —`;
+    return `${formatDate(start)} — ${formatDate(end)}`;
+  }
   return value;
 }
 
@@ -233,8 +241,10 @@ export function formulaToDatabaseValue(value: FormulaValue): DatabasePropertyVal
 }
 
 /** Texto exibido de uma propriedade (relação, rollup, fórmula, criado em / última edição e campos comuns). */
-export function propertyDisplayText(row: DatabaseRow, property: DatabaseProperty, properties: DatabaseProperty[], allPages: Page[]): string {
+export function propertyDisplayText(row: DatabaseRow, property: DatabaseProperty, properties: DatabaseProperty[], allPages: Page[], profileName = "Você"): string {
   const value = getRowValue(row, property);
+  // C1: Criado por / Última edição por exibem o autor da base (usuário atual).
+  if (property.type === "CreatedBy" || property.type === "LastEditedBy") return profileName;
   if (property.type === "Relation") {
     const targetPage = allPages.find((candidate) => candidate.id === property.relationDatabaseId);
     const ids = Array.isArray(value) ? value : typeof value === "string" ? [value] : [];
