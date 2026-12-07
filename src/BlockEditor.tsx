@@ -863,7 +863,10 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     const text = element.innerText;
     const shortcutType = block.type === "paragraph" && markdownShortcutType(text);
     if (shortcutType) {
-      updateBlock(block.id, { type: shortcutType, text: "", rich: undefined, checked: false });
+      // B1: atalho "> " no caminho rich também nasce com parágrafo filho (idem onTextChange).
+      updateBlock(block.id, shortcutType === "toggle"
+        ? { type: shortcutType, text: "", rich: undefined, checked: false, children: [{ id: makeId("block"), type: "paragraph", text: "" }] }
+        : { type: shortcutType, text: "", rich: undefined, checked: false });
       setSlashBlockId(null);
       setMenuBlockId(null);
       // Mesma restauração de foco do caminho de comando (applyCommand).
@@ -1089,6 +1092,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
 
     return (
       <div
+        key={block.id}
         className={`block-row block-${block.type}${groupClassName}${isBlockColor(block.color) ? " has-block-text-color" : ""}${isBlockColor(block.background) ? " has-block-background" : ""} ${selectedBlockSet.has(block.id) ? "is-block-selected" : ""}`}
         style={blockColorStyle(block)}
         onMouseDown={(event) => handleBlockMouseDown(event, block.id)}
