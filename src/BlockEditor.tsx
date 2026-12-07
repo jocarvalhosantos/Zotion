@@ -33,6 +33,7 @@ import { CodeBlock, EmbedBlock, EquationBlock, TableBlock, DEFAULT_TABLE_MARKDOW
 import { useConfirm } from "./WorkspacePanels";
 import { loadRichCopy, saveRichCopy } from "./richClipboardStore";
 import { htmlToBlocks } from "./webPaste";
+import { enrichNotionBlocksFromV3, isNotionClipboard, NOTION_BLOCKS_MIME, notionHtmlToBlocks, parseNotionBlocksV3 } from "./notionPaste";
 
 interface BlockEditorProps {
   blocks: ContentBlock[];
@@ -821,6 +822,16 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     const head = isTextarea ? block.text.slice(0, (input as HTMLTextAreaElement).selectionStart) : block.text.slice(0, caretOffset(input as HTMLElement));
     const tail = isTextarea ? block.text.slice((input as HTMLTextAreaElement).selectionEnd) : block.text.slice(caretOffset(input as HTMLElement));
     const plainText = event.clipboardData.getData("text/plain").replace(/\r\n/g, "\n");
+    if (isNotionClipboard(Array.from(event.clipboardData.types))) {
+      // C3: clipboard do Notion real — parser próprio (callouts, toggles, colunas, v3).
+      const notionV3 = event.clipboardData.getData(NOTION_BLOCKS_MIME);
+      let notionBlocks = html.trim() && html.length < 500_000 ? notionHtmlToBlocks(html) : [];
+      if (!notionBlocks.length) notionBlocks = parseNotionBlocksV3(notionV3, html) ?? [];
+      if (notionBlocks.length) {
+        applyPastedBlocks(enrichNotionBlocksFromV3(notionBlocks, notionV3), block, head, tail);
+        return;
+      }
+    }
     if (html.trim() && html.length < 500_000) {
       const webBlocks = htmlToBlocks(html);
       const isSinglePlainParagraph = webBlocks.length === 1 && webBlocks[0].type === "paragraph" && !(webBlocks[0].rich ?? "").includes("<");

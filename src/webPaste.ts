@@ -12,29 +12,29 @@ const STRUCTURE_ATTRS = ["href", "rel", "target", "src", "alt", "title", "type",
 const INLINE_TAGS = ["a", "b", "br", "code", "del", "em", "i", "s", "span", "strong", "sub", "sup", "mark", "u"];
 const INLINE_ATTRS = ["href", "rel", "target"];
 
-function sanitizeStructure(html: string): string {
+export function sanitizeStructure(html: string, extraTags: string[] = []): string {
   return DOMPurify.sanitize(html, {
-    ALLOWED_TAGS: STRUCTURE_TAGS,
+    ALLOWED_TAGS: [...STRUCTURE_TAGS, ...extraTags],
     ALLOWED_ATTR: STRUCTURE_ATTRS,
     FORBID_TAGS: ["script", "style", "iframe", "object", "embed", "form", "video", "audio"],
   });
 }
 
-function inlineRich(element: Element): string {
+export function inlineRich(element: Element): string {
   const clone = document.createElement("div");
   clone.innerHTML = element.innerHTML;
   return DOMPurify.sanitize(clone.innerHTML, { ALLOWED_TAGS: INLINE_TAGS, ALLOWED_ATTR: INLINE_ATTRS, FORBID_TAGS: ["script", "style", "iframe"] });
 }
 
-function cleanText(value: string): string {
+export function cleanText(value: string): string {
   return value.replace(/\u00a0/g, " ").replace(/\s+\n/g, "\n").trim();
 }
 
-function cellText(cell: Element): string {
+export function cellText(cell: Element): string {
   return (cell.textContent ?? "").replace(/\s+/g, " ").trim().replace(/\|/g, "\\|");
 }
 
-function tableToMarkdown(table: HTMLTableElement): string {
+export function tableToMarkdown(table: HTMLTableElement): string {
   const rows = Array.from(table.querySelectorAll("tr"));
   if (!rows.length) return "";
   const cellsOf = (row: Element) => Array.from(row.querySelectorAll("th,td")).map(cellText);
@@ -48,7 +48,7 @@ function tableToMarkdown(table: HTMLTableElement): string {
   return lines.join("\n");
 }
 
-function block(type: BlockType, text: string, extra?: Partial<ContentBlock>): ContentBlock {
+export function block(type: BlockType, text: string, extra?: Partial<ContentBlock>): ContentBlock {
   return { id: makeId("block"), type, text, ...extra };
 }
 
