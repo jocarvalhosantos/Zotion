@@ -57,3 +57,16 @@ test("atalho \"> \" cria toggle com parágrafo filho (caminho rich)", () => {
   expect(document.querySelector(".block-row .block-children"), "toggle não tem subárvore de filhos").not.toBeNull();
   expect(document.querySelectorAll(".block-row .block-children .block-row")).toHaveLength(1);
 });
+
+test("chevron colapsa/expande o toggle e persiste o estado (regressão B1)", () => {
+  const trigger = () => document.querySelector<HTMLButtonElement>(".editor-toggle-trigger")!;
+  expect(trigger().getAttribute("aria-expanded")).toBe("true");
+  // clique colapsa (bug antigo: o handler era no-op e o estado nunca mudava)
+  act(() => { trigger().click(); });
+  expect(trigger().getAttribute("aria-expanded"), "toggle não colapsou").toBe("false");
+  expect(document.querySelector(".block-children.is-collapsed"), "subárvore não foi ocultada").not.toBeNull();
+  // clique de novo expande
+  act(() => { trigger().click(); });
+  expect(trigger().getAttribute("aria-expanded")).toBe("true");
+  expect(document.querySelector(".block-children.is-collapsed")).toBeNull();
+});

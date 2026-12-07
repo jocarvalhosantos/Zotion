@@ -77,7 +77,7 @@ export function ToggleBlock({ block, onChange, onInsertAfter, onAddChild }: Exte
   return (
     <div className="editor-extension-block editor-toggle" onKeyDown={(event) => insertOnShortcut(event, onInsertAfter)}>
       <div className="editor-toggle-heading">
-        <button className="editor-toggle-trigger" type="button" aria-label={expanded ? "Recolher conteúdo" : "Expandir conteúdo"} aria-expanded={expanded} aria-controls={bodyId} onClick={() => onChange({ collapsed: !expanded })}>{expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}</button>
+        <button className="editor-toggle-trigger" type="button" aria-label={expanded ? "Recolher conteúdo" : "Expandir conteúdo"} aria-expanded={expanded} aria-controls={bodyId} onClick={() => onChange({ collapsed: expanded })}>{expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}</button>
         <input className="editor-extension-title" data-block-id={block.id} aria-label="Título da lista recolhível" value={block.text} placeholder="Título da lista recolhível" onChange={(event) => onChange({ text: event.target.value })} />
       </div>
       {expanded && (
