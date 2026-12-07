@@ -337,7 +337,7 @@ function App() {
     try {
       const { token, url } = await publishPageSnapshot(page, activePages, workspace.id);
       void navigator.clipboard.writeText(url).catch(() => {});
-      window.location.hash = "public/" + token;
+      window.location.hash = "/public/" + token;
     } catch {
       setToast("Não foi possível publicar a página: armazenamento indisponível.");
     }
