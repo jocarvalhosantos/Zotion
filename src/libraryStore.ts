@@ -76,3 +76,80 @@ export async function clearLibraryStore(): Promise<void> {
     database.close();
   }
 }
+
+// B2: histórico undo/redo por página (registro próprio, chave `undo:<workspaceId>:<pageId>`).
+const UNDO_PREFIX = "undo:";
+
+function undoKey(workspaceId: string, pageId: string): string {
+  return `${UNDO_PREFIX}${workspaceId}:${pageId}`;
+}
+
+async function readRecord(key: string): Promise<LibraryRecord | undefined> {
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(STORE_NAME, "readonly");
+    return await new Promise((resolve, reject) => {
+      const request = transaction.objectStore(STORE_NAME).get(key) as IDBRequest<LibraryRecord | undefined>;
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error ?? new Error("Falha ao ler o histórico do IndexedDB."));
+    });
+  } finally {
+    database.close();
+  }
+}
+
+export async function readPageUndoHistoryJson(workspaceId: string, pageId: string): Promise<string | null> {
+  if (!supportsLibraryStore()) return null;
+  const record = await readRecord(undoKey(workspaceId, pageId));
+  return record?.json ?? null;
+}
+
+export async function writePageUndoHistoryJson(workspaceId: string, pageId: string, json: string): Promise<void> {
+  if (!supportsLibraryStore()) return;
+  const database = await openDatabase();
+  try {
+    const record: LibraryRecord = { key: undoKey(workspaceId, pageId), json, updatedAt: new Date().toISOString() };
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, "readwrite");
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error ?? new Error("Falha ao salvar o histórico no IndexedDB."));
+      transaction.onabort = () => reject(new Error("O salvamento do histórico no IndexedDB foi cancelado."));
+      transaction.objectStore(STORE_NAME).put(record, record.key);
+    });
+  } finally {
+    database.close();
+  }
+}
+
+export async function deletePageUndoHistory(workspaceId: string, pageId: string): Promise<void> {
+  if (!supportsLibraryStore()) return;
+  const database = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(STORE_NAME, "readwrite");
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error ?? new Error("Falha ao excluir o histórico do IndexedDB."));
+      transaction.onabort = () => reject(new Error("A exclusão do histórico no IndexedDB foi cancelada."));
+      transaction.objectStore(STORE_NAME).delete(undoKey(workspaceId, pageId));
+    });
+  } finally {
+    database.close();
+  }
+}
+
+/** Todos os registros de undo (chaves com o prefixo `undo:`), para hidratação no load. */
+export async function listPageUndoHistory(): Promise<{ key: string; json: string }[]> {
+  if (!supportsLibraryStore()) return [];
+  const database = await openDatabase();
+  try {
+    const transaction = database.transaction(STORE_NAME, "readonly");
+    const records = await new Promise<LibraryRecord[]>((resolve, reject) => {
+      const request = transaction.objectStore(STORE_NAME).getAll() as IDBRequest<LibraryRecord[]>;
+      request.onsuccess = () => resolve(request.result ?? []);
+      request.onerror = () => reject(request.error ?? new Error("Falha ao listar o histórico do IndexedDB."));
+    });
+    return records.filter((record) => record.key.startsWith(UNDO_PREFIX)).map((record) => ({ key: record.key, json: record.json }));
+  } finally {
+    database.close();
+  }
+}

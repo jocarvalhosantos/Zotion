@@ -15,7 +15,9 @@ import { exportPageSnapshot } from "./publicSnapshot";
 import { importNotionZip } from "./notionZipImport";
 import { BUILTIN_TEMPLATES, markdownToPage } from "./templates";
 import type { BuiltinTemplate } from "./templates";
-import { readLibraryJson, supportsLibraryStore, writeLibraryJson } from "./libraryStore";
+import { deletePageUndoHistory, listPageUndoHistory, readLibraryJson, supportsLibraryStore, writeLibraryJson, writePageUndoHistoryJson } from "./libraryStore";
+import { diffBlocks, pushStep, redoTop, undoTop } from "./undoRedo";
+import type { HistoryStep } from "./undoRedo";
 import { COVER_STYLES, LEGACY_STORAGE_KEY, LIBRARY_STORAGE_KEY, archivePageTree, clonePages, createBlankPage, createWorkspace, importWorkspaceLibrary, loadWorkspaceLibrary, movePageAcrossWorkspaces, movePageWithinWorkspace, normalizeWorkspace, pageTreeIds, parseWorkspaceLibrary, purgePageTree, restorePageTree, trashPageTree, visiblePages } from "./workspaces";
 import type { PageTemplate, StoredWorkspace, WorkspaceLibrary } from "./workspaces";
 import { MovePageDialog, NewWorkspaceDialog, PageCollectionDialog, TemplateGallery, WorkspaceHome, WorkspaceSettingsDialog, useConfirm } from "./WorkspacePanels";
@@ -98,6 +100,9 @@ function App() {
   const importInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const revisionTimes = useRef(new Map<string, number>());
+  // B2: pilhas de undo/redo por página, chave `workspaceId:pageId`.
+  const undoHistoriesRef = useRef(new Map<string, { undo: HistoryStep[]; redo: HistoryStep[] }>());
+  const undoPersistTimersRef = useRef(new Map<string, number>());
   const activePages = useMemo(() => visiblePages(workspace), [workspace]);
   const currentPage = workspace.pages.find((page) => page.id === workspace.activePageId) ?? activePages[0];
   const rootPages = activePages.filter((page) => !page.parentId || !activePages.some((parent) => parent.id === page.parentId));
@@ -210,6 +215,40 @@ function App() {
     return () => window.removeEventListener("pagehide", flush);
   }, [loadError]);
 
+  // B2: hidrata as pilhas de undo/redo (registros próprios por página no IndexedDB).
+  useEffect(() => {
+    if (loadError || !hydrated) return;
+    let cancelled = false;
+    void listPageUndoHistory().then((records) => {
+      if (cancelled) return;
+      for (const record of records) {
+        const mapKey = record.key.startsWith("undo:") ? record.key.slice("undo:".length) : record.key;
+        try {
+          const parsed = JSON.parse(record.json) as { undo?: HistoryStep[]; redo?: HistoryStep[] };
+          if (Array.isArray(parsed?.undo) || Array.isArray(parsed?.redo)) {
+            undoHistoriesRef.current.set(mapKey, { undo: parsed.undo ?? [], redo: parsed.redo ?? [] });
+          }
+        } catch { /* registro corrompido: ignora */ }
+      }
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [hydrated, loadError]);
+
+  // B2: persiste a pilha da página com debounce (400ms) — digitação não faz write por tecla.
+  const scheduleUndoPersist = useCallback((key: string) => {
+    if (!supportsLibraryStore()) return;
+    const [workspaceId, ...rest] = key.split(":");
+    const pageId = rest.join(":");
+    const pending = undoPersistTimersRef.current.get(key);
+    if (pending) window.clearTimeout(pending);
+    undoPersistTimersRef.current.set(key, window.setTimeout(() => {
+      undoPersistTimersRef.current.delete(key);
+      const entry = undoHistoriesRef.current.get(key);
+      const json = entry && (entry.undo.length || entry.redo.length) ? JSON.stringify(entry) : null;
+      void (json ? writePageUndoHistoryJson(workspaceId, pageId, json) : deletePageUndoHistory(workspaceId, pageId)).catch(() => {});
+    }, 400));
+  }, []);
+
   useEffect(() => {
     if (!toast) return;
     const timer = window.setTimeout(() => setToast(""), 6500);
@@ -296,11 +335,21 @@ function App() {
     ...createBlankPage("document", null), title: "Nova reunião", icon: "🎙️",
     blocks: [{ id: makeId("block"), type: "meeting", text: "Nova reunião", meeting: createEmptyMeetingData() }],
   });
-  const updatePage = (id: string, patch: Partial<Page>) => {
+  const updatePage = (id: string, patch: Partial<Page>, options?: { skipUndo?: boolean }) => {
     const previous = workspace.pages.find((page) => page.id === id);
     if (previous && (previous.deletedAt || previous.archivedAt || workspace.teamspaces.some((area) => area.id === previous.teamspaceId && area.archivedAt))) return;
     if (previous?.locked && ["title", "icon", "blocks", "rows", "databaseProperties", "databaseViews"].some((key) => key in patch)) return;
     const key = workspace.id + ":" + id;
+    // B2: diff da árvore de blocos vira passo de undo (digitação coalesce em <800ms).
+    // Mudanças vindas do próprio undo/redo usam skipUndo e não empilham.
+    if (previous && !options?.skipUndo && "blocks" in patch && patch.blocks && patch.blocks !== previous.blocks) {
+      const ops = diffBlocks(previous.blocks, patch.blocks);
+      if (ops.length) {
+        const entry = undoHistoriesRef.current.get(key) ?? { undo: [], redo: [] };
+        undoHistoriesRef.current.set(key, { undo: pushStep(entry.undo, ops), redo: [] });
+        scheduleUndoPersist(key);
+      }
+    }
     if (previous && Date.now() - (revisionTimes.current.get(key) ?? 0) >= 60000) {
       revisionTimes.current.set(key, Date.now());
       void savePageRevision(workspace.id, previous, "Antes de editar").catch(() => setToast("As notas continuam salvas, mas não foi possível registrar uma versão histórica neste navegador."));
@@ -424,8 +473,10 @@ function App() {
       if (!confirmed) return;
       await Promise.all(result.removed.flatMap((page) => [
         deletePageRevisions(workspace.id, page.id),
+        deletePageUndoHistory(workspace.id, page.id),
         ...page.blocks.filter((block) => block.type === "meeting").map((block) => deleteMeetingAudioForBlock(block.id)),
       ]));
+      for (const page of result.removed) undoHistoriesRef.current.delete(`${workspace.id}:${page.id}`);
       setLibrary((current) => ({ ...current, workspaces: current.workspaces.map((item) => item.id === workspace.id ? purgePageTree(item, id).workspace : item) }));
       setToast("Páginas e dados associados excluídos definitivamente.");
     } catch (error) { setToast(error instanceof Error ? error.message : "Não foi possível concluir a exclusão."); }
@@ -468,6 +519,22 @@ function App() {
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       const typing = event.target instanceof HTMLElement && (event.target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName));
+      // B2: Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y desfaz/refaz o passo de blocos da página aberta.
+      // Só dentro do editor de blocos; em outros campos o undo nativo do campo vale.
+      const inBlockEditor = event.target instanceof HTMLElement && (event.target.classList.contains("block-input") || Boolean(event.target.closest(".block-row")));
+      if (inBlockEditor && !readOnly && view === "page" && currentPage && (event.metaKey || event.ctrlKey) && !event.altKey && ["z", "y"].includes(event.key.toLowerCase())) {
+        event.preventDefault();
+        const key = workspace.id + ":" + currentPage.id;
+        const entry = undoHistoriesRef.current.get(key);
+        if (!entry) return;
+        const isRedo = event.key.toLowerCase() === "y" || event.shiftKey;
+        const result = isRedo ? redoTop(currentPage.blocks, entry.undo, entry.redo) : undoTop(currentPage.blocks, entry.undo, entry.redo);
+        if (!result) return;
+        undoHistoriesRef.current.set(key, { undo: result.undo, redo: result.redo });
+        scheduleUndoPersist(key);
+        updatePage(currentPage.id, { blocks: result.blocks }, { skipUndo: true });
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); setSearchOpen((open) => !open); }
       else if (event.key === "Escape" && !movingPage) { setSearchOpen(false); clearDialog(); setPanel(null); closeMenus(); }
       else if (!typing && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") { event.preventDefault(); createPage("document", null); }
