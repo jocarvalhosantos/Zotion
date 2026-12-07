@@ -3,7 +3,8 @@ import type { ChangeEvent, ReactElement } from "react";
 import { Archive, ArrowDownToLine, Check, ChevronDown, ChevronRight, Command, Copy, Database, FilePlus2, FolderTree, Globe, History, Home, LayoutTemplate, Link2, LockKeyhole, Menu, MessageSquare, Mic, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2, Star, Trash2, UnlockKeyhole, Upload, X } from "lucide-react";
 import { BlockEditor } from "./BlockEditor";
 import { DatabaseView } from "./DatabaseView";
-import { createEmptyMeetingData, createInitialWorkspace, formatUpdatedAt, makeId } from "./model";
+import { ACCENT_OPTIONS, createEmptyMeetingData, createInitialWorkspace, DEFAULT_ACCENT_ID, formatUpdatedAt, makeId } from "./model";
+import type { CSSProperties } from "react";
 import type { Page } from "./model";
 import { deleteMeetingAudioForBlock } from "./meetingAudioStore";
 import { PageCommentsPanel, PageHistoryPanel } from "./PagePanels";
@@ -486,11 +487,37 @@ function App() {
   const pageActiveId = view === "page" ? currentPage?.id : undefined;
 
   const resolvedTheme = workspace.theme === "system" ? (systemPrefersDark ? "dark" : "light") : workspace.theme;
-  return <div className={"app-shell" + (resolvedTheme === "dark" ? " theme-dark" : "")}>
-    <input ref={importInputRef} className="sr-only" type="file" accept=".json,.md,.markdown,.txt,.zip,application/json,text/markdown,text/plain,application/zip" onChange={importWorkspace} />
+
+  // A3: cor de destaque — a preferência do workspace define as variáveis --accent/--accent-soft.
+  const accentOption = ACCENT_OPTIONS.find((item) => item.id === workspace.accent) ?? ACCENT_OPTIONS.find((item) => item.id === DEFAULT_ACCENT_ID)!;
+  const accentPalette = resolvedTheme === "dark" ? accentOption.dark : accentOption.light;
+
+  // A2: beforeinstallprompt — o botão "Instalar" só aparece quando o navegador oferece.
+  const [installPromptEvent, setInstallPromptEvent] = useState<{ prompt: () => void; userChoice: Promise<{ outcome: string }> } | null>(null);
+  useEffect(() => {
+    const onBeforeInstall = (event: Event) => {
+      event.preventDefault();
+      setInstallPromptEvent(event as unknown as { prompt: () => void; userChoice: Promise<{ outcome: string }> });
+    };
+    const onInstalled = () => setInstallPromptEvent(null);
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onInstalled);
+    return () => { window.removeEventListener("beforeinstallprompt", onBeforeInstall); window.removeEventListener("appinstalled", onInstalled); };
+  }, []);
+  const installApp = async () => {
+    if (!installPromptEvent) return;
+    installPromptEvent.prompt();
+    const choice = await installPromptEvent.userChoice;
+    setInstallPromptEvent(choice.outcome === "accepted" ? null : installPromptEvent);
+    setToast(choice.outcome === "accepted" ? "Zotion instalado neste dispositivo." : "Instalação cancelada.");
+  };
+
+  return <div className={"app-shell" + (resolvedTheme === "dark" ? " theme-dark" : "")} style={{ "--accent": accentPalette.accent, "--accent-soft": accentPalette.soft } as CSSProperties}>
+
     {loadError ? <main className="app-recovery"><FolderTree size={40} /><h1>Seus dados precisam de atenção</h1><p>{loadError} Os dados salvos foram mantidos sem alterações.</p><div className="app-recovery-actions"><button className="workspace-secondary-button" type="button" onClick={() => downloadData(window.localStorage.getItem(LIBRARY_STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_STORAGE_KEY) ?? "", "dados-locais-para-recuperar.json")}>Baixar dados salvos</button><button className="workspace-primary-button" type="button" onClick={() => importInputRef.current?.click()}>Importar um backup</button></div></main> : <>
       {mobileMenuOpen && <button className="mobile-sidebar-scrim" aria-label="Fechar barra lateral" onClick={() => setMobileMenuOpen(false)} />}
       <aside className={"sidebar " + (sidebarOpen ? "sidebar-open" : "sidebar-closed") + (mobileMenuOpen ? " sidebar-mobile-open" : "")}>
+        <input ref={importInputRef} className="sr-only" type="file" accept=".json,.md,.markdown,.txt,.zip,application/json,text/markdown,text/plain,application/zip" aria-label="Importar backup, Markdown ou export do Notion (.zip)" onChange={importWorkspace} />
         <div className="sidebar-workspace-wrap">
           <button className="workspace-switcher" type="button" aria-label="Alternar workspace" onClick={() => setWorkspaceMenuOpen((open) => !open)}><span className="workspace-mark">{workspace.icon || "W"}</span><span className="workspace-name">{workspace.workspaceName || "Sem nome"}</span><ChevronDown size={15} className="workspace-chevron" /><span className="user-avatar">{avatar}</span></button>
           {workspaceMenuOpen && <div className="workspace-menu popover-menu"><div className="popover-account"><span className="user-avatar large">{avatar}</span><span><strong>{library.profileName || "Você"}</strong><small>Workspaces neste navegador</small></span></div><div className="popover-divider" /><div className="workspace-switcher-list">{library.workspaces.filter((item) => !item.archivedAt).map((item) => <button type="button" key={item.id} onClick={() => switchWorkspace(item.id)}><span>{item.icon}</span><span>{item.workspaceName || "Sem nome"}</span>{item.id === workspace.id && <Check size={14} />}</button>)}</div><div className="popover-divider" /><button type="button" onClick={() => openDialog("newWorkspace")}><Plus size={15} /> Criar workspace</button><button type="button" onClick={() => openDialog("settings")}><Settings2 size={15} /> Configurações</button><button type="button" onClick={() => exportWorkspace()}><ArrowDownToLine size={15} /> Exportar este workspace</button><button type="button" onClick={() => importInputRef.current?.click()}><Upload size={15} /> Importar</button></div>}
@@ -534,7 +561,7 @@ function App() {
           {backlinks.length > 0 && <div className="page-backlinks"><Link2 size={13} /><span>Referenciada em</span>{backlinks.map((page) => <button key={page.id} type="button" onClick={() => selectPage(page.id)}>{page.icon} {page.title || "Sem título"}</button>)}</div>}
         </div></main> : <main className="empty-workspace"><h1>Crie sua primeira página</h1><button className="workspace-primary-button" type="button" onClick={() => createPage("document", null)}><Plus size={15} /> Nova página</button></main>}
       </div>
-      {dialog === "settings" && <WorkspaceSettingsDialog library={library} workspace={workspace} onUpdate={(patch) => setWorkspace((current) => ({ ...current, ...patch }))} onUpdateProfile={(name) => setLibrary((current) => ({ ...current, profileName: name }))} onSwitch={switchWorkspace} onArchiveWorkspace={archiveWorkspace} onDeleteWorkspace={deleteWorkspace} onDeleteArea={deleteArea} onNewWorkspace={() => setDialog("newWorkspace")} onExport={exportWorkspace} onImport={() => importInputRef.current?.click()} onClose={() => setDialog(null)} />}
+      {dialog === "settings" && <WorkspaceSettingsDialog installAvailable={Boolean(installPromptEvent)} onInstallApp={() => void installApp()} library={library} workspace={workspace} onUpdate={(patch) => setWorkspace((current) => ({ ...current, ...patch }))} onUpdateProfile={(name) => setLibrary((current) => ({ ...current, profileName: name }))} onSwitch={switchWorkspace} onArchiveWorkspace={archiveWorkspace} onDeleteWorkspace={deleteWorkspace} onDeleteArea={deleteArea} onNewWorkspace={() => setDialog("newWorkspace")} onExport={exportWorkspace} onImport={() => importInputRef.current?.click()} onClose={() => setDialog(null)} />}
       {confirmDialog}
       {dialog === "newWorkspace" && <NewWorkspaceDialog onClose={() => setDialog(null)} onCreate={(name, examples) => { const added = createWorkspace(name, examples); setLibrary((current) => ({ ...current, activeWorkspaceId: added.id, workspaces: [...current.workspaces, added] })); setView("home"); setDialog(null); setPanel(null); navigateHash(added.id); }} />}
       {dialog === "templates" && <TemplateGallery workspace={workspace} onUseBuiltin={useBuiltin} onUseCustom={useCustom} onClose={() => setDialog(null)} />}

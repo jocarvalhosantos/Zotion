@@ -1172,6 +1172,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
   return (
     <section className="database-view" aria-label={`${page.title} database`}>
       <div className="database-toolbar">
+        <div className="database-tabs-group">
         <div className="database-tabs" role="tablist" aria-label="Visualizações da base de dados">
           {databaseViews.map((databaseView) => {
             const Icon = databaseView.layout === "Table" ? Table2 : databaseView.layout === "Board" ? Columns3 : databaseView.layout === "List" ? List : databaseView.layout === "Calendar" ? CalendarDays : databaseView.layout === "Gallery" ? LayoutGrid : databaseView.layout === "Chart" ? BarChart3 : databaseView.layout === "Form" ? ClipboardList : GanttChart;
@@ -1181,7 +1182,8 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
               </button>
             );
           })}
-          <div className="database-popover-wrap">
+        </div>
+        <div className="database-popover-wrap">
             <button className={`database-add-view ${viewCreateOpen ? "selected" : ""}`} type="button" title="Adicionar visualização" aria-label="Adicionar visualização" aria-expanded={viewCreateOpen} onClick={() => { setViewCreateOpen((open) => !open); setViewSettingsOpen(false); }}><Plus size={15} /></button>
             {viewCreateOpen && <form className="database-view-create-popover" role="dialog" aria-label="Criar visualização" onSubmit={submitNewView}>
               <strong>Nova visualização</strong>
@@ -1320,7 +1322,7 @@ export function DatabaseView({ page, allPages, profileName = "Você", customTemp
                   <th><span className="property-dot person-dot" /> Responsável</th>
                   <th><span className="property-dot category-dot" /> Categoria</th>
                   {properties.map((property) => <th key={property.id} title={PROPERTY_TYPE_LABELS[property.type]}><span className="property-dot custom-property-dot" />{property.name}</th>)}
-                  <th className="row-actions-heading" />
+                  <th className="row-actions-heading" scope="col"><span className="sr-only">Ações da linha</span></th>
                 </tr>
               </thead>
               <tbody>

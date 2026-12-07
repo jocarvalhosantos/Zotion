@@ -330,7 +330,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
   const [selectionAnchorId, setSelectionAnchorId] = useState<string | null>(null);
   const [selectionCursorId, setSelectionCursorId] = useState<string | null>(null);
   const [busyMeetingIds, setBusyMeetingIds] = useState<string[]>([]);
-  const [formatToolbar, setFormatToolbar] = useState<{ blockId: string; x: number; y: number } | null>(null);
+  const [formatToolbar, setFormatToolbar] = useState<{ blockId: string; x: number; y: number; below?: boolean } | null>(null);
   const [calloutIconBlockId, setCalloutIconBlockId] = useState<string | null>(null);
   const { confirm: askConfirm, dialog: confirmDialog } = useConfirm();
   const selectedBlockSet = new Set(selectedBlockIds);
@@ -349,7 +349,12 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       if (!element?.dataset.blockId) { setFormatToolbar(null); return; }
       const rect = selection.getRangeAt(0).getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) { setFormatToolbar(null); return; }
-      setFormatToolbar({ blockId: element.dataset.blockId, x: rect.left + rect.width / 2, y: rect.top });
+      // A1: mantém a toolbar dentro da viewport (telas pequenas) e a vira
+      // para baixo da seleção quando não há espaço acima.
+      const viewportWidth = window.innerWidth || document.documentElement.clientWidth;
+      const x = Math.min(Math.max(100, rect.left + rect.width / 2), viewportWidth - 100);
+      const below = rect.top < 60;
+      setFormatToolbar({ blockId: element.dataset.blockId, x, y: below ? rect.bottom : rect.top, below });
     };
     document.addEventListener("selectionchange", onSelectionChange);
     return () => document.removeEventListener("selectionchange", onSelectionChange);
@@ -1001,7 +1006,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     <div className="block-editor" onClick={() => { setMenuBlockId(null); setCalloutIconBlockId(null); }}>
       {confirmDialog}
       {formatToolbar && (
-        <div className="format-toolbar" role="toolbar" aria-label="Formatação do texto selecionado" style={{ left: formatToolbar.x, top: formatToolbar.y }} onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.preventDefault()}>
+        <div className={`format-toolbar${formatToolbar.below ? " is-below" : ""}`} role="toolbar" aria-label="Formatação do texto selecionado" style={{ left: formatToolbar.x, top: formatToolbar.y }} onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.preventDefault()}>
           <button type="button" title="Negrito (Ctrl+B)" aria-label="Negrito" onClick={() => applyRichCommand(formatToolbar.blockId, "bold")}><Bold size={14} /></button>
           <button type="button" title="Itálico (Ctrl+I)" aria-label="Itálico" onClick={() => applyRichCommand(formatToolbar.blockId, "italic")}><Italic size={14} /></button>
           <button type="button" title="Código inline (Ctrl+E)" aria-label="Código inline" onClick={() => applyRichCommand(formatToolbar.blockId, "code")}><Code size={14} /></button>
@@ -1040,7 +1045,6 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
             <div
               className={`block-row block-${block.type}${groupClassName}${isBlockColor(block.color) ? " has-block-text-color" : ""}${isBlockColor(block.background) ? " has-block-background" : ""} ${selectedBlockSet.has(block.id) ? "is-block-selected" : ""}`}
               style={blockColorStyle(block)}
-              aria-selected={selectedBlockSet.has(block.id)}
               onMouseDown={(event) => handleBlockMouseDown(event, block.id)}
               onClick={(event) => {
                 if (event.shiftKey) return;

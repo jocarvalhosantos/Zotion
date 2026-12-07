@@ -5,8 +5,9 @@
   --surface-soft: #fafaf9;
   --text: #272725;
   --text-soft: #50504d;
-  --muted: #898985;
-  --faint: #aeaeaa;
+  /* A4: tons de texto secundário ajustados para contraste AA (4.5:1) sobre todas as superfícies claras. */
+  --muted: #6f6f6a;
+  --faint: #72726b;
   --border: #e9e9e6;
   --border-strong: #deded9;
   --hover: #efefec;
@@ -32,8 +33,9 @@
   --surface-soft: #262724;
   --text: #e8e8e4;
   --text-soft: #c6c6c0;
+  /* A4: tom "faint" escurecido para contraste AA sobre o fundo escuro. */
   --muted: #a0a099;
-  --faint: #7e7e78;
+  --faint: #8f8f88;
   --border: #3b3c38;
   --border-strong: #4a4b46;
   --hover: #333430;
@@ -148,7 +150,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .block-row.is-block-group-end { margin-bottom: 6px; border-bottom-left-radius: 6px; border-bottom-right-radius: 6px; }
 .block-row.is-block-selected, .block-row.is-block-selected:hover { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
 .block-gutter { position: relative; display: flex; flex: 0 0 27px; justify-content: flex-start; min-height: 26px; padding-top: 3px; }
-.block-handle { display: grid; width: 20px; height: 21px; place-items: center; padding: 0; color: var(--faint); border-radius: 4px; opacity: 0; cursor: grab; }
+.block-handle { display: grid; width: 20px; height: 21px; place-items: center; padding: 0; color: var(--faint); border-radius: 4px; opacity: 0; cursor: grab; touch-action: none; }
+/* A1: em telas de toque não existe hover — a alça fica visível o tempo todo. */
+@media (pointer: coarse) { .block-handle { opacity: .8; width: 28px; height: 26px; } }
 .block-row:hover .block-handle, .block-handle:focus-visible { opacity: 1; }
 .block-handle:hover { background: var(--hover); color: var(--text-soft); }
 .block-content-wrap { position: relative; display: flex; align-items: flex-start; flex: 1; min-width: 0; gap: 8px; padding: 2px 2px 3px; }
@@ -199,6 +203,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .format-toolbar { position: fixed; z-index: 60; display: flex; gap: 2px; padding: 3px; transform: translate(-50%, calc(-100% - 6px)); border: 1px solid var(--border); border-radius: 7px; background: var(--surface); box-shadow: var(--shadow); }
 .format-toolbar button { display: grid; width: 26px; height: 26px; place-items: center; padding: 0; border: 0; border-radius: 5px; background: none; color: var(--text-soft); cursor: pointer; }
 .format-toolbar button:hover { background: var(--hover); color: var(--text); }
+.format-toolbar.is-below { transform: translate(-50%, 8px); }
+@media (pointer: coarse) {
+  .format-toolbar button { width: 34px; height: 34px; }
+}
 .block-code .block-content-wrap { margin: 3px 0; padding: 11px 13px; border-radius: 6px; background: var(--surface-soft); }
 .block-code .block-input { font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace; font-size: 12px; }
 .divider-block { display: flex; flex: 1; min-height: 30px; align-items: center; padding: 0 2px; }
@@ -240,6 +248,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .database-view { width: 100%; }
 .database-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; min-height: 45px; gap: 10px; padding: 3px 0 8px; border-bottom: 1px solid var(--border); }
 .database-tabs, .database-actions { display: flex; align-items: center; gap: 4px; }
+.database-tabs-group { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .database-tab { display: flex; align-items: center; height: 29px; padding: 0 8px; gap: 6px; color: var(--muted); border-radius: 5px; font-size: 11px; }
 .database-tab:hover { background: var(--hover); color: var(--text-soft); }
 .database-tab.active { color: var(--text); background: var(--hover-2); font-weight: 600; }
@@ -590,7 +599,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .gantt-row { position: relative; border-bottom: 1px solid var(--border); }
 .gantt-row:last-child { border-bottom: 0; }
 .gantt-row-title { position: sticky; left: 0; z-index: 5; width: 190px; height: 100%; overflow: hidden; padding: 0 10px; color: var(--text-soft); border-right: 1px solid var(--border); background: var(--surface); text-align: left; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; }
-.gantt-bar { position: absolute; top: 9px; z-index: 2; height: 22px; overflow: hidden; cursor: grab; border-radius: 4px; color: #4b6eaa; background: #e8eef9; user-select: none; }
+.gantt-bar { position: absolute; top: 9px; z-index: 2; height: 22px; overflow: hidden; cursor: grab; border-radius: 4px; color: #4b6eaa; background: #e8eef9; user-select: none; touch-action: none; }
+/* A1: alças de redimensionamento com área de toque maior em dispositivos de dedo. */
+@media (pointer: coarse) { .gantt-handle { width: 20px; } .gantt-handle-start { left: -10px; } .gantt-handle-end { right: -10px; } }
 .gantt-bar.status-done { color: #527c59; background: #e8f3e7; }
 .gantt-bar.status-not-started { color: #666964; background: #eeefed; }
 .theme-dark .gantt-bar.status-in-progress { color: #b1c8f2; background: #303c50; }

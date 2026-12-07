@@ -118,6 +118,7 @@ export function normalizeWorkspace(value: unknown, fallbackId = "workspace-legac
     favorites: (Array.isArray(raw.favorites) ? raw.favorites : []).filter((id) => seenIds.has(id)),
     recentPageIds: (Array.isArray(raw.recentPageIds) ? raw.recentPageIds : []).filter((id) => seenIds.has(id)).slice(0, 20),
     theme: raw.theme === "dark" || raw.theme === "system" ? raw.theme : "light",
+    accent: typeof raw.accent === "string" ? raw.accent : undefined,
     teamspaces,
     templates: (Array.isArray(raw.templates) ? raw.templates : []).filter((template) => template && typeof template.name === "string" && template.page && Array.isArray(template.page.blocks)),
   };

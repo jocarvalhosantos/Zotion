@@ -237,7 +237,30 @@ export interface WorkspaceData {
   activePageId: string;
   favorites: string[];
   theme: "light" | "dark" | "system";
+  /** Cor de destaque (A3): id de ACCENT_OPTIONS; ausente = padrão (azul). */
+  accent?: string;
 }
+
+/** Cores de destaque (A3): cada opção define acento e acento-suave para tema claro e escuro. */
+export interface AccentOption {
+  id: string;
+  label: string;
+  light: { accent: string; soft: string };
+  dark: { accent: string; soft: string };
+}
+
+export const ACCENT_OPTIONS: AccentOption[] = [
+  { id: "azul", label: "Azul (padrão)", light: { accent: "#356c9a", soft: "#e7f1fa" }, dark: { accent: "#8bbde4", soft: "#2a3b48" } },
+  { id: "verde", label: "Verde", light: { accent: "#3f7d4e", soft: "#e9f5ec" }, dark: { accent: "#8ec89f", soft: "#2a3f2e" } },
+  { id: "roxo", label: "Roxo", light: { accent: "#6b53b0", soft: "#f0ecfa" }, dark: { accent: "#b3a2e8", soft: "#322a4a" } },
+  { id: "laranja", label: "Laranja", light: { accent: "#b45a1d", soft: "#faefe5" }, dark: { accent: "#e8a878", soft: "#43301f" } },
+  { id: "rosa", label: "Rosa", light: { accent: "#b04a6b", soft: "#faeef2" }, dark: { accent: "#e8a2b8", soft: "#432732" } },
+  { id: "teal", label: "Verde-azul", light: { accent: "#1f7a72", soft: "#e8f5f4" }, dark: { accent: "#8fd0c9", soft: "#1f3b38" } },
+  { id: "dourado", label: "Dourado", light: { accent: "#96700f", soft: "#faf3e0" }, dark: { accent: "#e0c068", soft: "#3f3517" } },
+  { id: "neutro", label: "Cinza neutro", light: { accent: "#50504d", soft: "#f0f0ee" }, dark: { accent: "#c0c0ba", soft: "#33342f" } },
+];
+
+export const DEFAULT_ACCENT_ID = "azul";
 
 export const STATUS_OPTIONS: TaskStatus[] = ["Not started", "In progress", "Done"];
 export const PRIORITY_OPTIONS: Priority[] = ["Low", "Medium", "High"];

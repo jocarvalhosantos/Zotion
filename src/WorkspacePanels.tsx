@@ -1,8 +1,8 @@
 import { useCallback, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Archive, ArrowDownToLine, ArrowRight, Check, ChevronRight, Clock3, Copy, FilePlus2, FolderTree, Home, LayoutTemplate, Plus, RotateCcw, Search, Trash2, Upload, X } from "lucide-react";
+import { Archive, ArrowDownToLine, ArrowRight, Check, ChevronRight, Clock3, Copy, Download, FilePlus2, FolderTree, Home, LayoutTemplate, Plus, RotateCcw, Search, Trash2, Upload, X } from "lucide-react";
 import type { Page } from "./model";
-import { makeId } from "./model";
+import { ACCENT_OPTIONS, makeId } from "./model";
 import type { PageTemplate, StoredWorkspace, WorkspaceLibrary } from "./workspaces";
 import { pageTreeIds, visiblePages } from "./workspaces";
 import { BUILTIN_TEMPLATES } from "./templates";
@@ -81,10 +81,12 @@ interface SettingsProps {
   onNewWorkspace: () => void;
   onExport: (all: boolean) => void;
   onImport: () => void;
+  installAvailable: boolean;
+  onInstallApp: () => void;
   onClose: () => void;
 }
 
-export function WorkspaceSettingsDialog({ library, workspace, onUpdate, onUpdateProfile, onSwitch, onArchiveWorkspace, onDeleteWorkspace, onDeleteArea, onNewWorkspace, onExport, onImport, onClose }: SettingsProps) {
+export function WorkspaceSettingsDialog({ library, workspace, onUpdate, onUpdateProfile, onSwitch, onArchiveWorkspace, onDeleteWorkspace, onDeleteArea, onNewWorkspace, onExport, onImport, installAvailable, onInstallApp, onClose }: SettingsProps) {
   const [tab, setTab] = useState("general");
   const [newArea, setNewArea] = useState("");
   const { confirm, dialog: confirmDialog } = useConfirm();
@@ -102,6 +104,11 @@ export function WorkspaceSettingsDialog({ library, workspace, onUpdate, onUpdate
           <h3>Workspace</h3><div className="workspace-icon-name"><label>Ícone<input value={workspace.icon} onChange={(event) => onUpdate({ icon: event.target.value })} maxLength={8} /></label><label>Nome<input value={workspace.workspaceName} onChange={(event) => onUpdate({ workspaceName: event.target.value })} maxLength={80} /></label></div>
           <label>Descrição<textarea rows={3} value={workspace.description} onChange={(event) => onUpdate({ description: event.target.value })} placeholder="Para que este espaço é usado?" /></label>
           <label>Aparência<select value={workspace.theme} onChange={(event) => onUpdate({ theme: event.target.value as "light" | "dark" | "system" })}><option value="light">Clara</option><option value="dark">Escura</option><option value="system">Sistema (segue o tema do dispositivo)</option></select></label>
+          <label>Cor de destaque<select value={workspace.accent ?? "azul"} onChange={(event) => onUpdate({ accent: event.target.value === "azul" ? undefined : event.target.value })}>{ACCENT_OPTIONS.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select></label>
+          <h3>Aplicativo neste dispositivo</h3>
+          {installAvailable
+            ? <button className="workspace-primary-button" type="button" onClick={onInstallApp}><Download size={15} /> Instalar Zotion como app</button>
+            : <p className="workspace-helper">O Zotion pode ser instalado como aplicativo neste dispositivo. Se o botão não aparecer, use o menu do navegador (em Chrome/Edge: ícone de instalar na barra de endereço) e escolha “Instalar Zotion”.</p>}
           <p className="workspace-helper">As alterações são salvas automaticamente. Perfil e comentários são locais, sem convites ou compartilhamento com outras pessoas.</p>
         </>}
         {tab === "workspaces" && <>
