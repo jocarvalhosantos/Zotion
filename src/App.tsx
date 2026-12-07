@@ -12,6 +12,8 @@ import { PageCommentsPanel, PageHistoryPanel } from "./PagePanels";
 import { deletePageRevisions, savePageRevision, transferPageRevisions } from "./pageHistory";
 import { exportPageMarkdown } from "./pageExport";
 import { exportPageSnapshot } from "./publicSnapshot";
+import { publicUrlFor, publishPageSnapshot, readPublicSnapshot } from "./publicShare";
+import type { PublicSnapshot } from "./publicShare";
 import { importNotionZip } from "./notionZipImport";
 import { BUILTIN_TEMPLATES, markdownToPage } from "./templates";
 import type { BuiltinTemplate } from "./templates";
@@ -294,6 +296,52 @@ function App() {
     return () => { window.removeEventListener("hashchange", visitHash); window.removeEventListener("popstate", visitHash); };
   }, [hydrated]);
 
+  // C2: rota #/public/<token> — snapshot congelado no IndexedDB, exibido sem a interface do app.
+  const [publicSnapshot, setPublicSnapshot] = useState<PublicSnapshot | null>(null);
+  const [publicSnapshotLoading, setPublicSnapshotLoading] = useState(false);
+  const [publicSnapshotError, setPublicSnapshotError] = useState(false);
+  const [publicCopyState, setPublicCopyState] = useState<"idle" | "copied">("idle");
+  useEffect(() => {
+    let cancelled = false;
+    const visit = () => {
+      const match = window.location.hash.match(/^#\/public\/([a-f0-9]{16,})$/);
+      if (!match) {
+        setPublicSnapshot(null); setPublicSnapshotLoading(false); setPublicSnapshotError(false); setPublicCopyState("idle");
+        return;
+      }
+      setPublicSnapshotLoading(true);
+      void readPublicSnapshot(match[1]).then((record) => {
+        if (cancelled) return;
+        setPublicSnapshot(record);
+        setPublicSnapshotError(record === null);
+        setPublicSnapshotLoading(false);
+      });
+    };
+    visit();
+    window.addEventListener("hashchange", visit); window.addEventListener("popstate", visit);
+    return () => { cancelled = true; window.removeEventListener("hashchange", visit); window.removeEventListener("popstate", visit); };
+  }, []);
+  const exitPublicView = () => {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    setPublicSnapshot(null); setPublicSnapshotLoading(false); setPublicSnapshotError(false); setPublicCopyState("idle");
+  };
+  const copyPublicLink = () => {
+    if (!publicSnapshot) return;
+    void navigator.clipboard.writeText(publicUrlFor(publicSnapshot.token)).then(() => {
+      setPublicCopyState("copied");
+      window.setTimeout(() => setPublicCopyState((current) => current === "copied" ? "idle" : current), 2500);
+    }).catch(() => setToast("O navegador não permitiu copiar o link."));
+  };
+  const publishPublicPage = async (page: Page) => {
+    closeMenus();
+    try {
+      const { token, url } = await publishPageSnapshot(page, activePages, workspace.id);
+      void navigator.clipboard.writeText(url).catch(() => {});
+      window.location.hash = "public/" + token;
+    } catch {
+      setToast("Não foi possível publicar a página: armazenamento indisponível.");
+    }
+  };
   const closeMenus = () => { setWorkspaceMenuOpen(false); setPageMenuOpen(false); setIconPickerOpen(false); };
   const navigateHash = (workspaceId: string, pageId?: string, dialogId?: "trash" | "archive") => {
     const parts = ["workspace=" + encodeURIComponent(workspaceId)];
@@ -581,6 +629,17 @@ function App() {
     setToast(choice.outcome === "accepted" ? "Zotion instalado neste dispositivo." : "Instalação cancelada.");
   };
 
+  if (publicSnapshot || publicSnapshotError || publicSnapshotLoading) {
+    return <div className="public-page-shell">
+      <div className="public-page-bar">
+        {publicSnapshot ? <><span className="public-page-bar-title"><Globe size={14} /> {publicSnapshot.title}</span><span className="public-page-bar-meta">Página pública · snapshot gerado em {publicSnapshot.publishedAt ? new Date(publicSnapshot.publishedAt).toLocaleDateString("pt-BR") : "data desconhecida"} · visível apenas neste navegador</span><button className="workspace-text-button" type="button" onClick={copyPublicLink}>{publicCopyState === "copied" ? "Link copiado" : "Copiar link"}</button><button className="workspace-text-button" type="button" onClick={exitPublicView}>Sair</button></>
+        : publicSnapshotError ? <><span className="public-page-bar-title"><Globe size={14} /> Página pública não encontrada</span><span className="public-page-bar-meta">O link não aponta para um snapshot publicado neste navegador — ou o link foi revogado.</span><button className="workspace-text-button" type="button" onClick={exitPublicView}>Abrir o Zotion</button></>
+        : <span className="public-page-bar-meta">Carregando página pública…</span>}
+      </div>
+      {publicSnapshot && <iframe className="public-page-frame" title={"Snapshot público: " + publicSnapshot.title} srcDoc={publicSnapshot.html} />}
+    </div>;
+  }
+
   return <div className={"app-shell" + (resolvedTheme === "dark" ? " theme-dark" : "")} style={{ "--accent": accentPalette.accent, "--accent-soft": accentPalette.soft } as CSSProperties}>
 
     {loadError ? <main className="app-recovery"><FolderTree size={40} /><h1>Seus dados precisam de atenção</h1><p>{loadError} Os dados salvos foram mantidos sem alterações.</p><div className="app-recovery-actions"><button className="workspace-secondary-button" type="button" onClick={() => downloadData(window.localStorage.getItem(LIBRARY_STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_STORAGE_KEY) ?? "", "dados-locais-para-recuperar.json")}>Baixar dados salvos</button><button className="workspace-primary-button" type="button" onClick={() => importInputRef.current?.click()}>Importar um backup</button></div></main> : <>
@@ -614,7 +673,7 @@ function App() {
       <div className="main-shell">
         <header className="topbar"><div className="topbar-left"><button className="icon-button sidebar-toggle" type="button" aria-label={sidebarOpen ? "Recolher barra lateral" : "Abrir barra lateral"} onClick={() => setSidebarOpen((open) => !open)}>{sidebarOpen ? <PanelLeftClose size={17} /> : <PanelLeftOpen size={17} />}</button><button className="mobile-menu-button icon-button" type="button" aria-label="Abrir barra lateral" onClick={() => setMobileMenuOpen(true)}><Menu size={18} /></button><nav className="breadcrumbs" aria-label="Navegação estrutural">{view === "home" ? <span className="breadcrumb-current">Início</span> : <>{breadcrumbs.map((parent) => <span key={parent.id} className="breadcrumb-segment"><button type="button" onClick={() => selectPage(parent.id)}>{parent.title || "Sem título"}</button><ChevronRight size={13} /></span>)}<span className="breadcrumb-current">{currentPage?.title || "Sem título"}</span>{currentPage?.locked && <LockKeyhole size={12} />}</>}</nav></div><div className="topbar-right"><span className="save-status-top"><span className={"save-dot " + saveState} />{saveLabel}</span>
           {view === "page" && currentPage && <><button className="icon-button" type="button" aria-label="Comentários da página" disabled={contentUnavailable} onClick={() => { setPanel(panel === "comments" ? null : "comments"); setPageMenuOpen(false); }}><MessageSquare size={16} />{(currentPage.comments ?? []).filter((comment) => !comment.parentId && !comment.resolved).length > 0 && <span className="topbar-comments-count">{(currentPage.comments ?? []).filter((comment) => !comment.parentId && !comment.resolved).length}</span>}</button><button type="button" className="icon-button" aria-label={workspace.favorites.includes(currentPage.id) ? "Remover dos favoritos" : "Adicionar aos favoritos"} onClick={() => toggleFavorite(currentPage.id)}><Star size={16} fill={workspace.favorites.includes(currentPage.id) ? "currentColor" : "none"} className={workspace.favorites.includes(currentPage.id) ? "favorite-active" : ""} /></button><div className="page-menu-wrap"><button className="icon-button" type="button" aria-label="Opções da página" onClick={() => setPageMenuOpen((open) => !open)}><MoreHorizontal size={19} /></button>{pageMenuOpen && <div className="page-options-menu popover-menu">
-            <button type="button" onClick={() => openDialog("move")} disabled={contentUnavailable}><FolderTree size={15} /> Mover página</button><button type="button" onClick={() => duplicatePage(currentPage)}><Copy size={15} /> Duplicar com subpáginas</button><button type="button" onClick={saveTemplate}><LayoutTemplate size={15} /> Salvar como modelo</button><button type="button" onClick={() => { setPanel("history"); closeMenus(); }}><History size={15} /> Histórico de versões</button><button type="button" onClick={() => { exportPageMarkdown(currentPage, activePages); closeMenus(); }}><ArrowDownToLine size={15} /> Exportar página em Markdown</button><button type="button" onClick={() => { exportPageSnapshot(currentPage, activePages); closeMenus(); }}><Globe size={15} /> Publicar como página estática</button><button type="button" onClick={() => { void navigator.clipboard.writeText(window.location.origin + window.location.pathname + "#workspace=" + workspace.id + "&page=" + currentPage.id).then(() => setToast("Link local copiado. Ele abre esta página neste mesmo navegador e perfil.")).catch(() => setToast("O navegador não permitiu copiar o link.")); closeMenus(); }}><Link2 size={15} /> Copiar link local</button>
+            <button type="button" onClick={() => openDialog("move")} disabled={contentUnavailable}><FolderTree size={15} /> Mover página</button><button type="button" onClick={() => duplicatePage(currentPage)}><Copy size={15} /> Duplicar com subpáginas</button><button type="button" onClick={saveTemplate}><LayoutTemplate size={15} /> Salvar como modelo</button><button type="button" onClick={() => { setPanel("history"); closeMenus(); }}><History size={15} /> Histórico de versões</button><button type="button" onClick={() => { exportPageMarkdown(currentPage, activePages); closeMenus(); }}><ArrowDownToLine size={15} /> Exportar página em Markdown</button><button type="button" onClick={() => { exportPageSnapshot(currentPage, activePages); closeMenus(); }}><Globe size={15} /> Publicar como página estática</button><button type="button" onClick={() => { void publishPublicPage(currentPage); }}><Link2 size={15} /> Publicar com link (página pública)</button><button type="button" onClick={() => { void navigator.clipboard.writeText(window.location.origin + window.location.pathname + "#workspace=" + workspace.id + "&page=" + currentPage.id).then(() => setToast("Link local copiado. Ele abre esta página neste mesmo navegador e perfil.")).catch(() => setToast("O navegador não permitiu copiar o link.")); closeMenus(); }}><Link2 size={15} /> Copiar link local</button>
             <div className="popover-divider" /><fieldset className="page-action-controls content-editing-scope" disabled={contentUnavailable}><label>Fonte<select aria-label="Fonte da página" value={currentPage.font ?? "default"} onChange={(event) => updatePage(currentPage.id, { font: event.target.value as Page["font"] })}><option value="default">Padrão</option><option value="serif">Serifada</option><option value="mono">Monoespaçada</option></select></label>{[["fullWidth", "Largura total"], ["smallText", "Texto pequeno"], ["showOutline", "Mostrar sumário"]].map(([key, label]) => <label key={key}>{label}<input type="checkbox" checked={Boolean(currentPage[key as "fullWidth" | "smallText" | "showOutline"])} onChange={(event) => updatePage(currentPage.id, { [key]: event.target.checked })} /></label>)}<span>Capa</span><div className="page-cover-options">{COVER_STYLES.map((style) => <button className={currentPage.cover === style.id ? "selected" : ""} key={style.id} title={style.name} aria-label={"Capa " + style.name} style={{ background: style.background }} type="button" onClick={() => updatePage(currentPage.id, { cover: style.id })} />)}</div>{currentPage.cover && <button className="workspace-text-button" type="button" onClick={() => updatePage(currentPage.id, { cover: undefined })}>Remover capa</button>}</fieldset>
             <div className="popover-divider" /><button type="button" disabled={contentUnavailable} onClick={() => { updatePage(currentPage.id, { locked: !currentPage.locked }); closeMenus(); }}>{currentPage.locked ? <UnlockKeyhole size={15} /> : <LockKeyhole size={15} />}{currentPage.locked ? "Desbloquear página" : "Bloquear edição"}</button><button type="button" disabled={Boolean(currentPage.deletedAt)} onClick={() => { setWorkspace((current) => archivePageTree(current, currentPage.id, !currentPage.archivedAt)); closeMenus(); }}><Archive size={15} />{currentPage.archivedAt ? "Desarquivar página" : "Arquivar página"}</button>{!currentPage.deletedAt && <button className="danger-action" type="button" onClick={trashCurrentPage}><Trash2 size={15} /> Mover para a lixeira</button>}<p className="popover-note">{formatUpdatedAt(currentPage.updatedAt)}</p>
           </div>}</div></>}

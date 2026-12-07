@@ -882,3 +882,33 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .callout-icon-picker { grid-template-columns: repeat(9, 26px); }
 .callout-icon-picker-reset { display: contents; }
 .callout-icon-picker-reset button { border: 1px dashed var(--border-strong); color: var(--muted); }
+
+/* ===== C2: rota pública #/public/<token> — snapshot congelado fora da interface do app ===== */
+.public-page-shell {
+  --surface: #ffffff;
+  --text: #272725;
+  --muted: #6f6f6a;
+  --border: #e9e9e6;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+  font-family: ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+.public-page-bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.public-page-bar-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; }
+.public-page-bar-meta { flex: 1; min-width: 200px; color: var(--muted); font-size: 12px; }
+.public-page-bar .workspace-text-button { font-size: 12px; }
+.public-page-frame { flex: 1; width: 100%; min-height: calc(100vh - 45px); border: 0; background: #fff; }

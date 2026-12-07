@@ -1,10 +1,12 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Archive, ArrowDownToLine, ArrowRight, Check, ChevronRight, Clock3, Copy, Download, FilePlus2, FolderTree, Home, LayoutTemplate, Plus, RotateCcw, Search, Trash2, Upload, X } from "lucide-react";
 import type { Page } from "./model";
 import { ACCENT_OPTIONS, makeId } from "./model";
 import type { PageTemplate, StoredWorkspace, WorkspaceLibrary } from "./workspaces";
 import { pageTreeIds, visiblePages } from "./workspaces";
+import { listPublicPages, publicUrlFor, revokePublicPage } from "./publicShare";
+import type { PublicPageSummary } from "./publicShare";
 import { BUILTIN_TEMPLATES } from "./templates";
 import type { BuiltinTemplate } from "./templates";
 import "./WorkspacePanels.css";
@@ -90,6 +92,14 @@ export function WorkspaceSettingsDialog({ library, workspace, onUpdate, onUpdate
   const [tab, setTab] = useState("general");
   const [newArea, setNewArea] = useState("");
   const { confirm, dialog: confirmDialog } = useConfirm();
+  // C2: páginas públicas (snapshots congelados no IndexedDB, rota #/public/<token>).
+  const [publicPages, setPublicPages] = useState<PublicPageSummary[] | null>(null);
+  useEffect(() => {
+    if (tab !== "data") return;
+    let active = true;
+    void listPublicPages().then((items) => { if (active) setPublicPages(items); });
+    return () => { active = false; };
+  }, [tab]);
   const activeCount = library.workspaces.filter((item) => !item.archivedAt).length;
   const updateArea = (id: string, patch: Partial<StoredWorkspace["teamspaces"][number]>) => onUpdate({ teamspaces: workspace.teamspaces.map((area) => area.id === id ? { ...area, ...patch } : area) });
   return <Modal title="Configurações" onClose={onClose} wide>
@@ -150,6 +160,14 @@ export function WorkspaceSettingsDialog({ library, workspace, onUpdate, onUpdate
           <button className="workspace-secondary-button" type="button" onClick={onImport}><Upload size={15} /> Importar JSON, Markdown ou texto</button>
           <p className="workspace-helper">A importação de JSON adiciona novos workspaces e preserva os existentes. Markdown e texto criam uma página no espaço atual.</p>
           <p className="workspace-helper">O backup JSON inclui páginas, lixeira, áreas, modelos e comentários. Áudios e versões históricas ficam separados no navegador: baixe os áudios nos blocos de reunião. Os dados não são sincronizados entre dispositivos.</p>
+          <h3>Páginas públicas</h3><p className="workspace-helper">Links de snapshot congelado de uma página neste navegador (rota #/public/…). Para atualizar o conteúdo, publique de novo pelo menu da página. Revogar encerra o link para sempre.</p>
+          {publicPages === null && <p className="workspace-helper">Carregando páginas públicas…</p>}
+          {publicPages?.length === 0 && <p className="workspace-helper">Nenhuma página pública publicada.</p>}
+          {publicPages && publicPages.length > 0 && <div className="workspace-settings-list">{publicPages.map((item) => <div className="workspace-settings-list-row" key={item.token}>
+            <span className="workspace-list-copy"><strong>{item.title}</strong><small>Publicado em {item.publishedAt ? new Date(item.publishedAt).toLocaleDateString("pt-BR") : "data desconhecida"} · código {item.token.slice(0, 8)}…</small></span>
+            <button type="button" onClick={() => { void navigator.clipboard.writeText(publicUrlFor(item.token)).catch(() => {}); }}>Copiar link</button>
+            <button className="workspace-text-button danger-action" type="button" onClick={() => { void (async () => { if (await confirm({ title: "Revogar página pública", message: "O link deixa de funcionar neste navegador. Você pode publicar a página de novo quando quiser.", confirmLabel: "Revogar link" })) { await revokePublicPage(item.token); setPublicPages((current) => (current ?? []).filter((entry) => entry.token !== item.token)); } })(); }}><Trash2 size={14} /> Revogar</button>
+          </div>)}</div>}
         </>}
       </div>
     </div>
