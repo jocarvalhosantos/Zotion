@@ -372,3 +372,94 @@ describe("B3 — toNumber, sign, repeat e link", () => {
     expect(validateFormula('"abc".membroFalso', [])).toContain("Membro não suportado");
   });
 });
+
+describe("B3 — funções de lista: unique, sort, reverse, slice, flat", () => {
+  it("unique remove duplicados mantendo a primeira ocorrência", () => {
+    expect(value("unique([1, 2, 1, 3, 2])")).toEqual([1, 2, 3]);
+    expect(value('unique(["a", "b", "a"])')).toEqual(["a", "b"]);
+    expect(value("unique([1, [1, 2], [1, 2]])")).toEqual([1, [1, 2]]);
+    expect(value("unique([])")).toEqual([]);
+    expect(errorOf("unique(1)")).toContain("lista");
+  });
+
+  it("sort ordena asc/desc valores, textos e datas (paridade dos comparadores)", () => {
+    expect(value("sort([3, 1, 2])")).toEqual([1, 2, 3]);
+    expect(value('sort([3, 1, 2], "desc")')).toEqual([3, 2, 1]);
+    expect(value('sort(["b", "c", "a"])')).toEqual(["a", "b", "c"]);
+    expect(value('sort(["b", "c", "a"], "desc")')).toEqual(["c", "b", "a"]);
+    expect(value('sort(["2026-03-01", "2026-01-15", "2026-02-01"])')).toEqual(["2026-01-15", "2026-02-01", "2026-03-01"]);
+    expect(errorOf('sort([1, 2, 3], "Qtd", "lateral")')).toContain("ordem");
+  });
+
+  it("sort ordena registros de relação por campo", () => {
+    const records = [
+      { Nome: "C", Qtd: 7 },
+      { Nome: "A", Qtd: 3 },
+      { Nome: "B", Qtd: 5 },
+    ];
+    const resolve = (name: string) => (name === "Relação" ? records : null);
+    expect(value('map(sort(prop("Relação"), "Qtd"), "Nome")', resolve)).toEqual(["A", "B", "C"]);
+    expect(value('map(sort(prop("Relação"), "Qtd", "desc"), "Nome")', resolve)).toEqual(["C", "B", "A"]);
+    expect(errorOf('sort([1, 2], "Qtd")', resolve)).toContain("registros");
+  });
+
+  it("reverse inverte uma cópia da lista", () => {
+    expect(value("reverse([1, 2, 3])")).toEqual([3, 2, 1]);
+    expect(value("reverse([])")).toEqual([]);
+    expect(errorOf("reverse(5)")).toContain("lista");
+  });
+
+  it("slice extrai um trecho (com início/fim e índices negativos)", () => {
+    expect(value("slice([1, 2, 3, 4], 1, 3)")).toEqual([2, 3]);
+    expect(value("slice([1, 2, 3, 4], 1)")).toEqual([2, 3, 4]);
+    expect(value("slice([1, 2, 3, 4], -2)")).toEqual([3, 4]);
+    expect(errorOf('slice([1, 2], "x")')).toContain("número");
+  });
+
+  it("flat aplaina um nível", () => {
+    expect(value("flat([[1, 2], [3], 4, [5, [6]]])")).toEqual([1, 2, 3, 4, 5, [6]]);
+    expect(value("flat([1, 2])")).toEqual([1, 2]);
+    expect(errorOf("flat(7)")).toContain("lista");
+  });
+
+  it("aceita a forma método e o validador as aprova", () => {
+    expect(value("[3, 1, 2].sort()")).toEqual([1, 2, 3]);
+    expect(value("[1, 2, 1].unique().last()")).toBe(2);
+    expect(value("[1, 2, 3, 4].slice(1).reverse()")).toEqual([4, 3, 2]);
+    expect(validateFormula("unique([1, 2])", [])).toBeNull();
+    expect(validateFormula('sort([1, 2], "desc")', [])).toBeNull();
+    expect(validateFormula("reverse([1])", [])).toBeNull();
+    expect(validateFormula("slice([1, 2], 0, 1)", [])).toBeNull();
+    expect(validateFormula("flat([[1]])", [])).toBeNull();
+  });
+});
+
+describe("B3 — validador em paridade com o runtime (current.Nome sobre Relação)", () => {
+  const propertyNames = ["Relação"];
+  const records = [
+    { Nome: "A", Qtd: 3, Prazo: "2026-02-01" },
+    { Nome: "B", Qtd: 5, Prazo: null },
+  ];
+  const resolve = (name: string) => (name === "Relação" ? records : null);
+
+  it("aceita current.<qualquer campo> dentro de lambda sobre Relação", () => {
+    expect(validateFormula('map(prop("Relação"), current.Nome)', propertyNames)).toBeNull();
+    expect(validateFormula('filter(prop("Relação"), current.Prazo == "2026-02-01")', propertyNames)).toBeNull();
+    expect(validateFormula('map(prop("Relação"), current.Qtd * 2)', propertyNames)).toBeNull();
+    // o runtime executa o mesmo que o validador aprovou
+    expect(value('map(prop("Relação"), current.Nome)', resolve)).toEqual(["A", "B"]);
+    expect(value('map(prop("Relação"), current.Nome + " " + current.Nome)', resolve)).toEqual(["A A", "B B"]);
+  });
+
+  it("aceita campos após find/first/last/at e após let", () => {
+    expect(validateFormula('find(prop("Relação"), current.Qtd > 4).Nome', propertyNames)).toBeNull();
+    expect(validateFormula('prop("Relação").first().Nome', propertyNames)).toBeNull();
+    expect(validateFormula("let(row, find(prop(\"Relação\"), current.Qtd > 4), row.Nome)", propertyNames)).toBeNull();
+  });
+
+  it("continua rejeitando membro inválido em lista e em texto", () => {
+    // Relação resolve para lista: o runtime também não aceita campo direto nela.
+    expect(validateFormula('prop("Relação").Nome', propertyNames)).toContain("Membro não suportado");
+    expect(validateFormula('"abc".membroFalso', [])).toContain("Membro não suportado");
+  });
+});

@@ -369,6 +369,9 @@ function numericArguments(values: Evaluable[]): number[] {
 /** Funções que aceitam callback (current/index) no argumento de lista. */
 const LAMBDA_FUNCTIONS = new Set(["map", "filter", "find", "findindex", "some", "every", "count"]);
 
+/** Funções que devolvem um registro único — o ponto abre qualquer campo da linha. */
+const ROW_FUNCTIONS = new Set(["find", "first", "last", "at"]);
+
 /** Membros válidos após o ponto (getters de data, length, url/label de link, campos de registro). */
 const DATE_MEMBER_NAMES = new Set(["year", "month", "day", "date", "weekday", "hour", "minute", "second", "millisecond", "week"]);
 const MEMBER_NAMES = new Set([...DATE_MEMBER_NAMES, "length", "url", "label", "name", "email"]);
@@ -710,6 +713,55 @@ function evaluateCall(name: string, values: Evaluable[], ctx: EvalContext): Form
     if (values.length !== 2 || !Array.isArray(values[0])) throw new Error("at precisa de uma lista e um índice.");
     return values[0][asNumber(values[1])] ?? null;
   }
+  // B3: funções de lista (unique, sort, reverse, slice, flat) — mesmo padrão de filter/map/some/every/find.
+  if (key === "unique") {
+    if (values.length !== 1) throw new Error("unique precisa de uma lista.");
+    const seen = new Set<string>();
+    const out: FormulaValue[] = [];
+    for (const item of asList(values[0], "unique")) {
+      const signature = JSON.stringify(item);
+      if (!seen.has(signature)) { seen.add(signature); out.push(item); }
+    }
+    return out;
+  }
+  if (key === "sort") {
+    if (values.length < 1 || values.length > 3) throw new Error('sort precisa de (lista) ou (lista, campo/ordem, ordem).');
+    const list = asList(values[0], "sort");
+    let field: string | null = null;
+    let orderRaw = "asc";
+    if (values.length === 2) {
+      const second = asString(values[1], "ordem ou campo").toLocaleLowerCase("en-US").trim();
+      if (["asc", "ascending", "desc", "descending"].includes(second)) orderRaw = second;
+      else field = asString(values[1], "campo");
+    } else if (values.length === 3) {
+      field = asString(values[1], "campo");
+      orderRaw = asString(values[2], "ordem").toLocaleLowerCase("en-US").trim();
+      if (!["asc", "ascending", "desc", "descending"].includes(orderRaw)) throw new Error('sort: a ordem deve ser "asc" ou "desc".');
+    }
+    const descending = orderRaw === "desc" || orderRaw === "descending";
+    const items = field
+      ? list.map((item) => { if (!isRecord(item)) throw new Error(`sort: “${field}” só vale para lista de registros (relação).`); return item; })
+      : list;
+    // Com campo, ordena os registros pelo valor do campo (devolve os registros, não o campo).
+    const sorted = [...items].sort((a, b) => (field ? compareValues(recordField(a as Record<string, FormulaValue>, field), recordField(b as Record<string, FormulaValue>, field)) : compareValues(a, b)));
+    return descending ? sorted.reverse() : sorted;
+  }
+  if (key === "reverse") {
+    if (values.length !== 1) throw new Error("reverse precisa de uma lista.");
+    return [...asList(values[0], "reverse")].reverse();
+  }
+  if (key === "slice") {
+    if (values.length < 2 || values.length > 3) throw new Error("slice precisa de (lista, início) ou (lista, início, fim).");
+    const list = asList(values[0], "slice");
+    const start = asNumber(values[1], "início");
+    const end = values[2] === undefined ? undefined : asNumber(values[2], "fim");
+    return list.slice(start, end);
+  }
+  if (key === "flat") {
+    if (values.length !== 1) throw new Error("flat precisa de uma lista.");
+    const list = asList(values[0], "flat");
+    return list.flatMap((item) => (Array.isArray(item) ? item : [item]));
+  }
   if (key === "now") {
     if (values.length !== 0) throw new Error("now não recebe argumentos.");
     return new Date().toISOString();
@@ -920,6 +972,8 @@ const SUPPORTED_FORMULA_FUNCTIONS = new Set([
   "literalreplace", "replacetext", "match", "matchall", "test", "map", "filter", "reduce",
   // B3: listas com lambda (current/index), toNumber/sign/repeat/link, let/lets e getters.
   "find", "findindex", "some", "every", "count", "let", "lets", "tonumber", "sign", "repeat", "link",
+  // B3: funções de lista (unique, sort, reverse, slice, flat).
+  "unique", "sort", "reverse", "slice", "flat",
   "year", "month", "day", "date", "weekday", "hour", "minute", "second", "millisecond", "week",
   "url", "label", "name", "email",
   "lower", "lowercase", "upper", "uppercase", "trim", "split", "join", "first", "last", "at", "now", "dateadd",
@@ -963,8 +1017,17 @@ function validateExpressionTree(expression: Expression, propertyNames: Set<strin
   }
   // B3: getter sem parênteses.
   if (expression.kind === "member") {
-    if (!MEMBER_NAMES.has(expression.name.toLocaleLowerCase("en-US"))) return `Membro não suportado: ${expression.name}`;
-    return validateExpressionTree(expression.target, propertyNames, scope);
+    const memberName = expression.name.toLocaleLowerCase("en-US");
+    // Paridade com o runtime: registro (linha de relação) aceita qualquer campo
+    // via recordField. Só current/index (e let) e funções que devolvem um
+    // registro único (find/first/last/at) abrem esse conjunto — propriedade da
+    // base em Relação resolve para lista, onde o runtime só aceita os getters.
+    const target = expression.target;
+    const targetIsRow = target.kind === "variable" && scope.has(target.name)
+      ? true
+      : (target.kind === "call" || target.kind === "method") && ROW_FUNCTIONS.has(target.name.toLocaleLowerCase("en-US"));
+    if (!MEMBER_NAMES.has(memberName) && !targetIsRow) return `Membro não suportado: ${expression.name}`;
+    return validateExpressionTree(target, propertyNames, scope);
   }
   if (expression.kind === "method") {
     const methodName = expression.name.toLocaleLowerCase("en-US");
