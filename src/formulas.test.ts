@@ -210,3 +210,165 @@ describe("formatFormulaValue", () => {
     expect(formatFormulaValue(1234)).toBe("1.234");
   });
 });
+
+describe("B3 — lambdas (current/index)", () => {
+  const records = [
+    { Nome: "A", Qtd: 3, Prazo: "2026-02-01" },
+    { Nome: "B", Qtd: 5, Prazo: null },
+    { Nome: "C", Qtd: 7, Prazo: "2026-03-01" },
+  ];
+  const resolve = (name: string) => (name === "Relação" ? records : null);
+  const resolveStrict = (name: string) => {
+    if (name === "Relação") return records;
+    throw new Error(`A propriedade “${name}” não existe nesta base.`);
+  };
+
+  it("filter/map/find/findIndex/some/every/count com current", () => {
+    expect(value("filter([1, 2, 3, 4], current > 2)")).toEqual([3, 4]);
+    expect(value("map([1, 2, 3], current * 2)")).toEqual([2, 4, 6]);
+    expect(value("map([1, 2, 3], current + index)")).toEqual([1, 3, 5]);
+    expect(value("map([1, 2, 3], index)")).toEqual([0, 1, 2]);
+    expect(value("find([\"a\", \"b\", \"c\"], current == \"b\")")).toBe("b");
+    expect(value("find([1, 2, 3], current > 10)")).toBeNull();
+    expect(value('findIndex(["a", "b"], current == "b")')).toBe(1);
+    expect(value("findIndex([1, 2, 3], current > 10)")).toBe(-1);
+    expect(value("every([1, 2, 3], current > 0)")).toBe(true);
+    expect(value("every([1, -1], current > 0)")).toBe(false);
+    expect(value("some([1, -1], current < 0)")).toBe(true);
+    expect(value("some([1, 2], current < 0)")).toBe(false);
+    expect(value("count([1, 2, 3])")).toBe(3);
+    expect(value('count(["Luffy", "Nami", "Sanji"], current.contains("a"))')).toBe(2);
+  });
+
+  it("aceita o estilo método (lista.filter(current …)) e o estilo seta", () => {
+    expect(value("[1, 2, -3].filter(current > 0).length()")).toBe(2);
+    expect(value("[1, 2, 3].map(current * 2).last()")).toBe(6);
+    expect(value("[1, 2, 3].map(current => current * 2)")).toEqual([2, 4, 6]);
+    expect(value("map([1, 2], current * 10 + index)")).toEqual([10, 21]);
+    expect(value("[1, 2, 3].map(current * index)")).toEqual([0, 2, 6]);
+  });
+
+  it("lê campos do registro de relação dentro do current", () => {
+    expect(value('map(prop("Relação"), current.Qtd * 2)', resolve)).toEqual([6, 10, 14]);
+    expect(value('length(filter(prop("Relação"), current.Qtd > 4))', resolve)).toBe(2);
+  });
+
+  it("preserva as formas legadas de map (propriedade) e filter (operador, valor)", () => {
+    expect(value('map(prop("Relação"), "Qtd")', resolve)).toEqual([3, 5, 7]);
+    expect(value('length(filter(prop("Relação"), "Qtd", ">", 4))', resolve)).toBe(2);
+    expect(value('filter([1, 2, 3, 4], ">=", 2)')).toEqual([2, 3, 4]);
+  });
+
+  it("current/index fora de lambda e lambda em função errada dão erro claro", () => {
+    expect(errorOf("current > 1", resolveStrict)).toContain("Variável não definida: current");
+    expect(errorOf("length(current)", resolveStrict)).toContain("Variável não definida");
+    expect(errorOf("map([1, 2], current * 2) + current", resolveStrict)).toContain("Variável não definida");
+  });
+});
+
+describe("B3 — getters de data e membros", () => {
+  it("getters de data sem parênteses (paridade Notion: day/weekday 1=seg a 7=dom)", () => {
+    expect(value('"2026-01-15T00:00:00.000Z".year')).toBe(2026);
+    expect(value('"2026-01-15T00:00:00.000Z".month')).toBe(1);
+    // 2026-01-15 é uma quinta-feira → 4 (seg=1 … dom=7)
+    expect(value('"2026-01-15T00:00:00.000Z".day')).toBe(4);
+    expect(value('"2026-01-15T00:00:00.000Z".weekday')).toBe(4);
+    // 2026-01-04 é domingo → 7
+    expect(value('"2026-01-04T00:00:00.000Z".day')).toBe(7);
+    expect(value('"2026-01-15T00:00:00.000Z".date')).toBe(15);
+    expect(value('"2026-01-15T17:35:42.123Z".hour')).toBe(17);
+    expect(value('"2026-01-15T17:35:42.123Z".minute')).toBe(35);
+    expect(value('"2026-01-15T17:35:42.123Z".second')).toBe(42);
+    expect(value('"2026-01-15T17:35:42.123Z".millisecond')).toBe(123);
+    expect(value('"2026-01-15T00:00:00.000Z".week')).toBe(3);
+    // domingo 2025-12-28 pertence à última semana ISO de 2025 (W52)
+    expect(value('"2025-12-28T00:00:00.000Z".week')).toBe(52);
+  });
+
+  it("length de texto/lista e membros de link", () => {
+    expect(value('"abc".length')).toBe(3);
+    expect(value("[1, 2, 3].length")).toBe(3);
+    expect(value('link("Site", "https://ex.com").url')).toBe("https://ex.com");
+    expect(value('link("Site", "https://ex.com").label')).toBe("Site");
+  });
+
+  it("campo de registro via ponto e erros claros", () => {
+    const resolve = (name: string) => (name === "Relação"
+      ? [{ Nome: "A", Qtd: 3 }, { Nome: "B", Qtd: 5 }]
+      : null);
+    expect(value('prop("Relação").first().Nome', resolve)).toBe("A");
+    expect(errorOf('"não é data".year')).toContain("Membro");
+    expect(errorOf('"texto".url')).toContain("Membro");
+    expect(errorOf("1.year")).toContain("Membro");
+  });
+});
+
+describe("B3 — let/lets e variáveis", () => {
+  const resolveStrict = () => { throw new Error("A propriedade não existe nesta base."); };
+
+  it("let nomeia um valor e usa no cálculo (paridade Notion)", () => {
+    expect(value("let(radius, 4, round(pi() * radius ^ 2))")).toBe(50);
+    expect(value("let(a, 2, a + 2)")).toBe(4);
+    expect(value("lets(base, 3, height, 8, base * height / 2)")).toBe(12);
+    expect(value("lets(a, 1, b, a + 1, b * 2)")).toBe(4);
+    // variável criada à esquerda vale à direita (mesmo escopo da fórmula)
+    expect(value("let(a, 5, a) + let(b, 1, b)")).toBe(6);
+    expect(errorOf("(let(a, 2)) + a")).toContain("(nome, valor, expressão)");
+  });
+
+  it("exige pares (nome, valor) e identificador como nome", () => {
+    expect(errorOf("let(1, 2, 3)", resolveStrict)).toContain("identificador");
+    expect(errorOf("let(a, 2)", resolveStrict)).toContain("(nome, valor, expressão)");
+  });
+
+  it("variável desconhecida dá erro claro; atalho de propriedade funciona", () => {
+    expect(errorOf("fooBar * 2", resolveStrict)).toContain("Variável não definida: fooBar");
+    const resolveProp = (name: string) => (name === "Valor" ? 5 : (() => { throw new Error(`A propriedade “${name}” não existe nesta base.`); })());
+    expect(value("Valor * 2", resolveProp)).toBe(10);
+  });
+});
+
+describe("B3 — toNumber, sign, repeat e link", () => {
+  it("toNumber converte texto, número e booleano", () => {
+    expect(value('toNumber("42")')).toBe(42);
+    expect(value('toNumber("3,14")')).toBeCloseTo(3.14);
+    expect(value("toNumber(7)")).toBe(7);
+    expect(value("toNumber(true)")).toBe(1);
+    expect(value("toNumber(false)")).toBe(0);
+    expect(value('toNumber("abc")')).toBeNull();
+    expect(value("toNumber(null)")).toBeNull();
+  });
+
+  it("sign devolve -1, 0 ou 1", () => {
+    expect(value("sign(5)")).toBe(1);
+    expect(value("sign(-5)")).toBe(-1);
+    expect(value("sign(0)")).toBe(0);
+  });
+
+  it("repeat repete o texto N vezes", () => {
+    expect(value('repeat("ab", 3)')).toBe("ababab");
+    expect(value('repeat("x", 0)')).toBe("");
+    expect(errorOf('repeat("x", 1.5)')).toContain("inteiro");
+    expect(errorOf('repeat("x", -1)')).toContain("inteiro");
+  });
+
+  it("link cria um vínculo com rótulo (paridade Notion: rótulo primeiro)", () => {
+    const result = value('link("Chamar", "tel:+5511999999999")') as { __link: true; url: string; label: string };
+    expect(result).toEqual({ __link: true, url: "tel:+5511999999999", label: "Chamar" });
+    expect(formatFormulaValue(result)).toBe("Chamar");
+    const bare = value('link("https://ex.com")') as { __link: true; url: string; label: string };
+    expect(bare.url).toBe("https://ex.com");
+    expect(formatFormulaValue(bare)).toBe("https://ex.com");
+    expect(errorOf('link("não é url")')).toContain("URL com esquema");
+  });
+
+  it("validateFormula aceita as novas construções", () => {
+    expect(validateFormula("map([1, 2], current * 2)", [])).toBeNull();
+    expect(validateFormula("[1, 2, 3].filter(current > 1)", [])).toBeNull();
+    expect(validateFormula('"2026-01-15".year', [])).toBeNull();
+    expect(validateFormula("let(a, 1, a * 2)", [])).toBeNull();
+    expect(validateFormula('link("Site", "https://ex.com")', [])).toBeNull();
+    expect(validateFormula("current > 1", [])).toContain("Variável não definida");
+    expect(validateFormula('"abc".membroFalso', [])).toContain("Membro não suportado");
+  });
+});

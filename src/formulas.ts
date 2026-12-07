@@ -1,5 +1,6 @@
 export interface FormulaRecord extends Record<string, FormulaValue> {}
-export type FormulaValue = string | number | boolean | null | FormulaValue[] | FormulaRecord;
+export interface FormulaLink { readonly __link: true; url: string; label: string; }
+export type FormulaValue = string | number | boolean | null | FormulaValue[] | FormulaRecord | FormulaLink;
 export type FormulaEvaluation = { value: FormulaValue } | { error: string };
 
 type Token = { kind: "number" | "string" | "identifier" | "symbol" | "eof"; value: string };
@@ -11,7 +12,14 @@ type Expression =
   | { kind: "binary"; operator: string; left: Expression; right: Expression }
   | { kind: "conditional"; condition: Expression; yes: Expression; no: Expression }
   | { kind: "call"; name: string; arguments: Expression[] }
-  | { kind: "method"; target: Expression; name: string; arguments: Expression[] };
+  | { kind: "method"; target: Expression; name: string; arguments: Expression[] }
+  | { kind: "lambda"; parameters: string[]; body: Expression }
+  | { kind: "variable"; name: string }
+  | { kind: "member"; target: Expression; name: string };
+
+/** B3: callback (current/index) como valor não avaliado, consumido por map/filter/find/etc. */
+interface FormulaLambda { readonly __lambda: true; parameters: string[]; body: Expression; }
+type Evaluable = FormulaValue | FormulaLambda;
 
 const MAX_FORMULA_LENGTH = 2_000;
 const MAX_TOKENS = 512;
@@ -24,7 +32,8 @@ function tokenize(source: string): Token[] {
   while (index < source.length) {
     const char = source[index];
     if (/\s/.test(char)) { index += 1; continue; }
-    const number = source.slice(index).match(/^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/);
+    // O ponto decimal só entra no número quando seguido de dígito — "1.year" é 1 + membro.
+    const number = source.slice(index).match(/^(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?/);
     if (number) {
       tokens.push({ kind: "number", value: number[0] });
       index += number[0].length;
@@ -54,7 +63,7 @@ function tokenize(source: string): Token[] {
       index += identifier[0].length;
       continue;
     }
-    const operator = ["===", "!==", ">=", "<=", "==", "!=", "&&", "||"].find((candidate) => source.startsWith(candidate, index));
+    const operator = ["=>", "===", "!==", ">=", "<=", "==", "!=", "&&", "||"].find((candidate) => source.startsWith(candidate, index));
     if (operator) {
       tokens.push({ kind: "symbol", value: operator });
       index += operator.length;
@@ -142,11 +151,17 @@ class Parser {
 
   private parsePostfix(depth: number): Expression {
     let expression = this.parsePrimary(depth + 1);
-    while (this.match(".")) {
+    while (this.peek().value === ".") {
+      this.take();
       const name = this.take();
-      if (name.kind !== "identifier") throw new Error("Esperado o nome de uma função após o ponto.");
-      this.expect("(");
-      expression = { kind: "method", target: expression, name: name.value, arguments: this.parseArguments(depth + 1) };
+      if (name.kind !== "identifier") throw new Error("Esperado o nome de uma função ou membro após o ponto.");
+      if (this.peek().value === "(") {
+        this.expect("(");
+        expression = { kind: "method", target: expression, name: name.value, arguments: this.parseArguments(depth + 1) };
+      } else {
+        // B3: getter sem parênteses (getters de data: "2026-01-15".year, "abc".length, link.url).
+        expression = { kind: "member", target: expression, name: name.value };
+      }
     }
     return expression;
   }
@@ -175,45 +190,80 @@ class Parser {
       if (identifier === "false") return { kind: "literal", value: false };
       if (identifier === "null") return { kind: "literal", value: null };
       if (this.match("(")) return { kind: "call", name: token.value, arguments: this.parseArguments(depth + 1) };
-      throw new Error(`Nome não suportado: ${token.value}`);
+      // B3: identificador solto é uma variável (let/lets, current, index ou atalho de propriedade).
+      return { kind: "variable", name: token.value };
     }
     throw new Error(`Esperado um valor, recebido “${token.value || "fim da fórmula"}”.`);
+  }
+
+  /** B3: argumento que pode ser um lambda explícito ("current => …" / "current, index => …"). */
+  private parseArgument(depth: number): Expression {
+    const token = this.peek();
+    if (token.kind === "identifier" && (token.value === "current" || token.value === "index")) {
+      const parameters = token.value === "current" && this.tokens[this.index + 1]?.value === "index" && this.tokens[this.index + 2]?.value === "=>"
+        ? ["current", "index"]
+        : [token.value];
+      if (this.tokens[this.index + parameters.length]?.value === "=>") {
+        for (let step = 0; step < parameters.length; step += 1) this.take();
+        this.take(); // "=>"
+        return { kind: "lambda", parameters, body: this.parseConditional(depth + 1) };
+      }
+    }
+    // Sem "=>", o corpo da lambda é escrito direto ("filter(x, current > 1)"):
+    // o avaliador embrulha a expressão em um lambda implícito quando a função aceita callback.
+    return this.parseConditional(depth + 1);
   }
 
   private parseArguments(depth: number): Expression[] {
     const arguments_: Expression[] = [];
     if (!this.match(")")) {
-      do { arguments_.push(this.parseConditional(depth + 1)); } while (this.match(","));
+      do { arguments_.push(this.parseArgument(depth + 1)); } while (this.match(","));
       this.expect(")");
     }
     return arguments_;
   }
 }
 
-function asNumber(value: FormulaValue, label = "valor"): number {
+function isLambda(value: unknown): value is FormulaLambda {
+  return value !== null && typeof value === "object" && (value as FormulaLambda).__lambda === true;
+}
+
+function plainValue(value: Evaluable, label = "valor"): FormulaValue {
+  if (isLambda(value)) throw new Error(`${label} não pode ser uma lambda (current).`);
+  return value;
+}
+
+function isLink(value: FormulaValue): value is FormulaLink {
+  return value !== null && typeof value === "object" && !Array.isArray(value) && (value as FormulaLink).__link === true;
+}
+
+function asNumber(value: Evaluable, label = "valor"): number {
+  if (isLambda(value)) throw new Error(`${label} não pode ser uma lambda (current).`);
   if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`${label} precisa ser um número.`);
   return value;
 }
 
-function asString(value: FormulaValue, label = "valor"): string {
+function asString(value: Evaluable, label = "valor"): string {
+  if (isLambda(value)) throw new Error(`${label} não pode ser uma lambda (current).`);
   if (typeof value !== "string") throw new Error(`${label} precisa ser um texto.`);
   return value;
 }
 
-function asBoolean(value: FormulaValue, label = "condição"): boolean {
+function asBoolean(value: Evaluable, label = "condição"): boolean {
+  if (isLambda(value)) throw new Error(`${label} não pode ser uma lambda (current).`);
   if (typeof value !== "boolean") throw new Error(`${label} precisa ser verdadeiro ou falso.`);
   return value;
 }
 
-function isEmpty(value: FormulaValue): boolean {
+function isEmpty(value: Evaluable): boolean {
   return value === null || value === "" || value === 0 || (Array.isArray(value) && value.length === 0);
 }
 
 function isRecord(value: FormulaValue): value is Record<string, FormulaValue> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  return value !== null && typeof value === "object" && !Array.isArray(value) && !isLambda(value);
 }
 
-function asList(value: FormulaValue, name: string): FormulaValue[] {
+function asList(value: Evaluable, name: string): FormulaValue[] {
   if (!Array.isArray(value)) throw new Error(`${name} precisa de uma lista (relação ou array).`);
   return value;
 }
@@ -265,11 +315,11 @@ function valueMatches(item: FormulaValue, operator: string, expected: FormulaVal
 }
 
 /** Aplica `target` a um item: propriedade do registro (linha de relação) ou função de 1 argumento. */
-function mapItem(item: FormulaValue, target: string): FormulaValue {
+function mapItem(item: FormulaValue, target: string, ctx: EvalContext): FormulaValue {
   if (isRecord(item)) return recordField(item, target);
   if (item === null) return null;
   try {
-    return evaluateCall(target, [item]);
+    return evaluateCall(target, [item], ctx);
   } catch {
     throw new Error(`map: “${target}” não é uma propriedade do registro nem uma função suportada.`);
   }
@@ -310,17 +360,138 @@ function flatten(values: FormulaValue[]): FormulaValue[] {
   return values.flatMap((value) => Array.isArray(value) ? flatten(value) : [value]);
 }
 
-function numericArguments(values: FormulaValue[]): number[] {
-  return flatten(values).filter((value) => value !== null).map((value) => asNumber(value));
+function numericArguments(values: Evaluable[]): number[] {
+  return flatten(values.map((value) => plainValue(value))).filter((value) => value !== null).map((value) => asNumber(value));
+}
+
+// ---------- B3: lambdas (current/index), getters de data, let/lets ----------
+
+/** Funções que aceitam callback (current/index) no argumento de lista. */
+const LAMBDA_FUNCTIONS = new Set(["map", "filter", "find", "findindex", "some", "every", "count"]);
+
+/** Membros válidos após o ponto (getters de data, length, url/label de link, campos de registro). */
+const DATE_MEMBER_NAMES = new Set(["year", "month", "day", "date", "weekday", "hour", "minute", "second", "millisecond", "week"]);
+const MEMBER_NAMES = new Set([...DATE_MEMBER_NAMES, "length", "url", "label", "name", "email"]);
+
+/** Semana ISO (1-53), como week() do Notion. */
+function isoWeek(date: Date): number {
+  const adjusted = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const dayNumber = adjusted.getUTCDay() || 7;
+  adjusted.setUTCDate(adjusted.getUTCDate() + 4 - dayNumber);
+  const yearStart = Date.UTC(adjusted.getUTCFullYear(), 0, 1);
+  return Math.ceil(((adjusted.getTime() - yearStart) / 86_400_000 + 1) / 7);
+}
+
+function isIsoDateText(value: unknown): value is string {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value) && !Number.isNaN(new Date(value).getTime());
+}
+
+/** B3: getters de data sem parênteses ("2026-01-15".year), length de texto/lista e url/label de link. */
+function evaluateMember(target: FormulaValue, name: string): FormulaValue {
+  const member = name.toLocaleLowerCase("en-US");
+  if (member === "length") {
+    if (typeof target === "string" || Array.isArray(target)) return target.length;
+    throw new Error("length só vale para texto ou lista.");
+  }
+  if (isLambda(target)) throw new Error("Não é possível acessar um membro de uma lambda (current).");
+  if (isLink(target)) {
+    if (member === "url") return target.url;
+    if (member === "label") return target.label;
+    throw new Error(`Membro não suportado em link: ${name}`);
+  }
+  if (isIsoDateText(target)) {
+    const date = new Date(target);
+    if (member === "year") return date.getUTCFullYear();
+    if (member === "month") return date.getUTCMonth() + 1;
+    // Paridade Notion: day/weekday devolve 1 (segunda) a 7 (domingo); date é o dia do mês.
+    if (member === "day" || member === "weekday") return date.getUTCDay() === 0 ? 7 : date.getUTCDay();
+    if (member === "date") return date.getUTCDate();
+    if (member === "hour") return date.getUTCHours();
+    if (member === "minute") return date.getUTCMinutes();
+    if (member === "second") return date.getUTCSeconds();
+    if (member === "millisecond") return date.getUTCMilliseconds();
+    if (member === "week") return isoWeek(date);
+    throw new Error(`Membro não suportado em data: ${name}`);
+  }
+  if (isRecord(target)) return recordField(target, member) ?? null;
+  if (typeof target === "string") {
+    if (DATE_MEMBER_NAMES.has(member)) throw new Error(`Membro “${name}” só vale para datas (ex.: "2026-01-15".year).`);
+    throw new Error(`Membro não suportado: ${name}`);
+  }
+  throw new Error(`Membro não suportado: ${name}`);
+}
+
+/** A expressão (ou uma parte dela) referencia uma variável? Usa-se para decidir lambda implícita. */
+function usesVariable(expression: Expression): boolean {
+  switch (expression.kind) {
+    case "variable":
+    case "lambda":
+      return true;
+    case "array":
+      return expression.values.some(usesVariable);
+    case "unary":
+      return usesVariable(expression.value);
+    case "binary":
+      return usesVariable(expression.left) || usesVariable(expression.right);
+    case "conditional":
+      return usesVariable(expression.condition) || usesVariable(expression.yes) || usesVariable(expression.no);
+    case "call":
+      return expression.arguments.some(usesVariable);
+    case "method":
+      return usesVariable(expression.target) || expression.arguments.some(usesVariable);
+    case "member":
+      return usesVariable(expression.target);
+    default:
+      return false;
+  }
+}
+
+/** Nomes de variáveis criados por let/lets (escopo interno de lambda não conta). */
+function collectLetNames(expression: Expression, out: Set<string>): void {
+  if (expression.kind === "lambda") return;
+  if (expression.kind === "call") {
+    const name = expression.name.toLocaleLowerCase("en-US");
+    if ((name === "let" || name === "lets") && expression.arguments.length >= 3 && expression.arguments.length % 2 === 1) {
+      for (let index = 0; index + 2 < expression.arguments.length; index += 2) {
+        const nameExpression = expression.arguments[index];
+        if (nameExpression.kind === "variable") out.add(nameExpression.name);
+      }
+    }
+    for (const argument of expression.arguments) collectLetNames(argument, out);
+    return;
+  }
+  if (expression.kind === "binary") {
+    collectLetNames(expression.left, out);
+    collectLetNames(expression.right, out);
+    return;
+  }
+  if (expression.kind === "conditional") {
+    collectLetNames(expression.condition, out);
+    collectLetNames(expression.yes, out);
+    collectLetNames(expression.no, out);
+    return;
+  }
+  if (expression.kind === "array") {
+    for (const item of expression.values) collectLetNames(item, out);
+    return;
+  }
+  if (expression.kind === "unary") {
+    collectLetNames(expression.value, out);
+    return;
+  }
+  if (expression.kind === "method") {
+    collectLetNames(expression.target, out);
+    for (const argument of expression.arguments) collectLetNames(argument, out);
+  }
 }
 
 /** Paridade: aceita unidades no singular ou no plural ("day" e "days"). */
-function normalizeDateUnit(unitValue: FormulaValue, label = "unidade"): string {
+function normalizeDateUnit(unitValue: Evaluable, label = "unidade"): string {
   const unit = asString(unitValue, label).toLocaleLowerCase("en-US").trim();
   return unit.length > 3 && unit.endsWith("s") ? unit.slice(0, -1) : unit;
 }
 
-function dateBetween(first: FormulaValue, second: FormulaValue, unitValue: FormulaValue): number {
+function dateBetween(first: Evaluable, second: Evaluable, unitValue: Evaluable): number {
   const firstDate = new Date(asString(first, "data"));
   const secondDate = new Date(asString(second, "data"));
   if (Number.isNaN(firstDate.getTime()) || Number.isNaN(secondDate.getTime())) throw new Error("dateBetween precisa de duas datas válidas.");
@@ -338,8 +509,20 @@ function dateBetween(first: FormulaValue, second: FormulaValue, unitValue: Formu
   throw new Error("Unidade de data não suportada.");
 }
 
-function evaluateCall(name: string, values: FormulaValue[]): FormulaValue {
+interface EvalContext { depth: number; resolveProperty: (name: string) => FormulaValue; scope: Map<string, FormulaValue>; }
+
+/** B3: executa o corpo da lambda com current (item) e index (posição) no escopo. */
+function applyLambda(lambda: FormulaLambda, item: FormulaValue, index: number, ctx: EvalContext): FormulaValue {
+  const lambdaScope = new Map(ctx.scope);
+  lambda.parameters.forEach((parameterName, position) => { lambdaScope.set(parameterName, position === 0 ? item : index); });
+  return evaluateExpression(lambda.body, ctx.resolveProperty, ctx.depth, lambdaScope);
+}
+
+function evaluateCall(name: string, values: Evaluable[], ctx: EvalContext): FormulaValue {
   const key = name.toLocaleLowerCase("en-US");
+  if (values.some(isLambda) && !LAMBDA_FUNCTIONS.has(key)) {
+    throw new Error(`Lambdas (current) só podem ser usadas em: ${[...LAMBDA_FUNCTIONS].join(", ")}.`);
+  }
   if (key === "and" || key === "or") {
     if (values.length < 2) throw new Error(`${name} precisa de pelo menos duas condições.`);
     const conditions = values.map((value) => asBoolean(value));
@@ -351,12 +534,12 @@ function evaluateCall(name: string, values: FormulaValue[]): FormulaValue {
   }
   if (key === "if") {
     if (values.length !== 3) throw new Error("if precisa de três argumentos.");
-    return asBoolean(values[0]) ? values[1] : values[2];
+    return asBoolean(values[0]) ? plainValue(values[1]) : plainValue(values[2]);
   }
   if (key === "ifs") {
     if (values.length < 3) throw new Error("ifs precisa de uma condição, um valor e um resultado padrão.");
-    for (let index = 0; index + 1 < values.length - 1; index += 2) if (asBoolean(values[index])) return values[index + 1];
-    return values.at(-1) ?? null;
+    for (let index = 0; index + 1 < values.length - 1; index += 2) if (asBoolean(values[index])) return plainValue(values[index + 1]);
+    return plainValue(values.at(-1) ?? null);
   }
   if (key === "empty") return values.length === 1 && isEmpty(values[0]);
   if (key === "length") {
@@ -401,19 +584,27 @@ function evaluateCall(name: string, values: FormulaValue[]): FormulaValue {
     return asString(values[0]).match(safeRegExp(asString(values[1]))) !== null;
   }
   if (key === "map") {
-    if (values.length !== 2) throw new Error("map precisa de uma lista e de uma propriedade ou função.");
-    return asList(values[0], "map").map((item) => mapItem(item, asString(values[1])));
+    if (values.length !== 2) throw new Error("map precisa de uma lista e de uma propriedade, função ou lambda (current).");
+    const list = asList(values[0], "map");
+    const callback = values[1];
+    if (isLambda(callback)) return list.map((item, index) => applyLambda(callback, item, index, ctx));
+    return list.map((item) => mapItem(item, asString(callback), ctx));
   }
   if (key === "filter") {
+    if (values.length === 2 && isLambda(values[1])) {
+      const callback = values[1];
+      const list = asList(values[0], "filter");
+      return list.filter((item, index) => asBoolean(applyLambda(callback, item, index, ctx)));
+    }
     if (values.length === 4) {
       const list = asList(values[0], "filter");
       const property = asString(values[1]);
       const operator = asString(values[2]);
-      return list.filter((item) => isRecord(item) && valueMatches(recordField(item, property), operator, values[3]));
+      return list.filter((item) => isRecord(item) && valueMatches(recordField(item, property), operator, plainValue(values[3])));
     }
     if (values.length === 3) {
       const list = asList(values[0], "filter");
-      return list.filter((item) => valueMatches(item, asString(values[1]), values[2]));
+      return list.filter((item) => valueMatches(item, asString(values[1]), plainValue(values[2])));
     }
     throw new Error("filter precisa de (lista, propriedade, operador, valor) para relações ou (lista, operador, valor) para listas.");
   }
@@ -430,6 +621,75 @@ function evaluateCall(name: string, values: FormulaValue[]): FormulaValue {
       throw new Error("reduce precisa de (lista, função) ou (lista, propriedade, função).");
     }
     return reduceList(list, functionName);
+  }
+  // B3: funções de lista com lambda (current/index).
+  if (key === "find") {
+    const callback = values[1];
+    if (values.length !== 2 || !isLambda(callback)) throw new Error("find precisa de (lista, condição com current).");
+    const list = asList(values[0], "find");
+    for (let index = 0; index < list.length; index += 1) if (asBoolean(applyLambda(callback, list[index], index, ctx))) return list[index] ?? null;
+    return null;
+  }
+  if (key === "findindex") {
+    const callback = values[1];
+    if (values.length !== 2 || !isLambda(callback)) throw new Error("findIndex precisa de (lista, condição com current).");
+    const list = asList(values[0], "findIndex");
+    for (let index = 0; index < list.length; index += 1) if (asBoolean(applyLambda(callback, list[index], index, ctx))) return index;
+    return -1;
+  }
+  if (key === "some") {
+    const callback = values[1];
+    if (values.length !== 2 || !isLambda(callback)) throw new Error("some precisa de (lista, condição com current).");
+    return asList(values[0], "some").some((item, index) => asBoolean(applyLambda(callback, item, index, ctx)));
+  }
+  if (key === "every") {
+    const callback = values[1];
+    if (values.length !== 2 || !isLambda(callback)) throw new Error("every precisa de (lista, condição com current).");
+    return asList(values[0], "every").every((item, index) => asBoolean(applyLambda(callback, item, index, ctx)));
+  }
+  if (key === "count") {
+    if (values.length === 1) return asList(values[0], "count").length;
+    const callback = values[1];
+    if (values.length === 2 && isLambda(callback)) {
+      const list = asList(values[0], "count");
+      return list.filter((item, index) => asBoolean(applyLambda(callback, item, index, ctx))).length;
+    }
+    throw new Error("count precisa de (lista) ou (lista, condição com current).");
+  }
+  // B3: toNumber, sign, repeat e link.
+  if (key === "tonumber") {
+    if (values.length !== 1) throw new Error("toNumber precisa de um argumento.");
+    const value = values[0];
+    if (value === null) return null;
+    if (typeof value === "number") return value;
+    if (typeof value === "boolean") return value ? 1 : 0;
+    if (typeof value === "string") {
+      const cleaned = value.trim().replace(/[._\s]/g, "").replace(",", ".");
+      const parsed = Number(cleaned);
+      return Number.isNaN(parsed) ? null : parsed;
+    }
+    return null;
+  }
+  if (key === "sign") {
+    if (values.length !== 1) throw new Error("sign precisa de um número.");
+    return Math.sign(asNumber(values[0], "número"));
+  }
+  if (key === "repeat") {
+    if (values.length !== 2) throw new Error("repeat precisa de um texto e um número de repetições.");
+    const times = asNumber(values[1], "repetições");
+    if (!Number.isInteger(times) || times < 0) throw new Error("repeat precisa de um inteiro maior ou igual a zero.");
+    return asString(values[0]).repeat(times);
+  }
+  if (key === "link") {
+    if (values.length < 1 || values.length > 2) throw new Error("link precisa de uma URL e, opcionalmente, um rótulo: link(\"Rótulo\", \"https://…\").");
+    const first = plainValue(values[0], "rótulo");
+    if (typeof first !== "string") throw new Error("link precisa de textos.");
+    const second = values[1] === undefined ? undefined : plainValue(values[1], "URL");
+    if (second !== undefined && typeof second !== "string") throw new Error("link precisa de textos.");
+    const url = typeof second === "string" ? second : first;
+    const label = first;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) throw new Error("link precisa de uma URL com esquema (https://, mailto:, tel: …).");
+    return { __link: true, url, label };
   }
   if (key === "lower" || key === "lowercase") return asString(values[0] ?? null).toLocaleLowerCase("pt-BR");
   if (key === "upper" || key === "uppercase") return asString(values[0] ?? null).toLocaleUpperCase("pt-BR");
@@ -543,25 +803,38 @@ function evaluateCall(name: string, values: FormulaValue[]): FormulaValue {
   throw new Error(`Função não suportada: ${name}`);
 }
 
-function evaluateExpression(expression: Expression, resolveProperty: (name: string) => FormulaValue, depth = 0): FormulaValue {
+function evaluateExpression(expression: Expression, resolveProperty: (name: string) => FormulaValue, depth = 0, scope: Map<string, FormulaValue> = new Map()): FormulaValue {
   if (depth > MAX_DEPTH) throw new Error("O cálculo excedeu o limite de profundidade.");
   if (expression.kind === "literal") return expression.value;
-  if (expression.kind === "array") return expression.values.map((item) => evaluateExpression(item, resolveProperty, depth + 1));
+  if (expression.kind === "array") return expression.values.map((item) => evaluateExpression(item, resolveProperty, depth + 1, scope));
   if (expression.kind === "property") return resolveProperty(expression.name);
+  // B3: variável — escopo local (let/lets, current/index) ou atalho para propriedade da base.
+  if (expression.kind === "variable") {
+    const local = scope.get(expression.name);
+    if (local !== undefined) return local;
+    try {
+      return resolveProperty(expression.name);
+    } catch {
+      throw new Error(`Variável não definida: ${expression.name}`);
+    }
+  }
+  // B3: getter sem parênteses (getters de data, length, url/label, campo de registro).
+  if (expression.kind === "member") return evaluateMember(evaluateExpression(expression.target, resolveProperty, depth + 1, scope), expression.name);
+  if (expression.kind === "lambda") throw new Error("Lambdas (current) só podem aparecer dentro de map, filter, find, findIndex, some, every ou count.");
   if (expression.kind === "unary") {
-    const value = evaluateExpression(expression.value, resolveProperty, depth + 1);
+    const value = evaluateExpression(expression.value, resolveProperty, depth + 1, scope);
     if (expression.operator === "!" || expression.operator === "not") return !asBoolean(value);
     if (expression.operator === "+") return asNumber(value);
     return -asNumber(value);
   }
-  if (expression.kind === "conditional") return asBoolean(evaluateExpression(expression.condition, resolveProperty, depth + 1))
-    ? evaluateExpression(expression.yes, resolveProperty, depth + 1)
-    : evaluateExpression(expression.no, resolveProperty, depth + 1);
+  if (expression.kind === "conditional") return asBoolean(evaluateExpression(expression.condition, resolveProperty, depth + 1, scope))
+    ? evaluateExpression(expression.yes, resolveProperty, depth + 1, scope)
+    : evaluateExpression(expression.no, resolveProperty, depth + 1, scope);
   if (expression.kind === "binary") {
-    const left = evaluateExpression(expression.left, resolveProperty, depth + 1);
-    if (expression.operator === "and" || expression.operator === "&&") return asBoolean(left) && asBoolean(evaluateExpression(expression.right, resolveProperty, depth + 1));
-    if (expression.operator === "or" || expression.operator === "||") return asBoolean(left) || asBoolean(evaluateExpression(expression.right, resolveProperty, depth + 1));
-    const right = evaluateExpression(expression.right, resolveProperty, depth + 1);
+    const left = evaluateExpression(expression.left, resolveProperty, depth + 1, scope);
+    if (expression.operator === "and" || expression.operator === "&&") return asBoolean(left) && asBoolean(evaluateExpression(expression.right, resolveProperty, depth + 1, scope));
+    if (expression.operator === "or" || expression.operator === "||") return asBoolean(left) || asBoolean(evaluateExpression(expression.right, resolveProperty, depth + 1, scope));
+    const right = evaluateExpression(expression.right, resolveProperty, depth + 1, scope);
     if (expression.operator === "+") return typeof left === "string" || typeof right === "string" ? `${left ?? ""}${right ?? ""}` : asNumber(left) + asNumber(right);
     if (expression.operator === "-") return asNumber(left) - asNumber(right);
     if (expression.operator === "*") return asNumber(left) * asNumber(right);
@@ -581,31 +854,55 @@ function evaluateExpression(expression: Expression, resolveProperty: (name: stri
     const name = expression.name.toLocaleLowerCase("en-US");
     if (name === "prop") {
       if (expression.arguments.length !== 1) throw new Error("prop precisa do nome de uma propriedade.");
-      const propertyName = evaluateExpression(expression.arguments[0], resolveProperty, depth + 1);
+      const propertyName = evaluateExpression(expression.arguments[0], resolveProperty, depth + 1, scope);
       if (typeof propertyName !== "string") throw new Error("prop precisa receber um nome entre aspas.");
       return resolveProperty(propertyName);
     }
     if (name === "if") {
       if (expression.arguments.length !== 3) throw new Error("if precisa de três argumentos.");
-      const condition = asBoolean(evaluateExpression(expression.arguments[0], resolveProperty, depth + 1));
-      return evaluateExpression(expression.arguments[condition ? 1 : 2], resolveProperty, depth + 1);
+      const condition = asBoolean(evaluateExpression(expression.arguments[0], resolveProperty, depth + 1, scope));
+      return evaluateExpression(expression.arguments[condition ? 1 : 2], resolveProperty, depth + 1, scope);
     }
     if (name === "ifs") {
       if (expression.arguments.length < 3) throw new Error("ifs precisa de uma condição, um valor e um resultado padrão.");
       for (let index = 0; index + 1 < expression.arguments.length - 1; index += 2) {
-        if (asBoolean(evaluateExpression(expression.arguments[index], resolveProperty, depth + 1))) return evaluateExpression(expression.arguments[index + 1], resolveProperty, depth + 1);
+        if (asBoolean(evaluateExpression(expression.arguments[index], resolveProperty, depth + 1, scope))) return evaluateExpression(expression.arguments[index + 1], resolveProperty, depth + 1, scope);
       }
-      return evaluateExpression(expression.arguments.at(-1)!, resolveProperty, depth + 1);
+      return evaluateExpression(expression.arguments.at(-1)!, resolveProperty, depth + 1, scope);
     }
-    const values = expression.arguments.map((item) => evaluateExpression(item, resolveProperty, depth + 1));
-    return evaluateCall(expression.name, values);
+    // B3: let/lets — pares (nome, valor) + expressão final (paridade Notion: let(radius, 4, round(pi() * radius ^ 2))).
+    if (name === "let" || name === "lets") {
+      if (expression.arguments.length < 3 || expression.arguments.length % 2 === 0) throw new Error(`${name} precisa de (nome, valor, expressão): let(nome, valor, …).`);
+      const pairs = (expression.arguments.length - 1) / 2;
+      let assigned: FormulaValue = null;
+      for (let pair = 0; pair < pairs; pair += 1) {
+        const nameExpression = expression.arguments[pair * 2];
+        if (nameExpression.kind !== "variable") throw new Error(`${name}: o nome da variável deve ser um identificador (ex.: let(total, 5, total * 2)).`);
+        assigned = evaluateExpression(expression.arguments[pair * 2 + 1], resolveProperty, depth + 1, scope);
+        scope.set(nameExpression.name, assigned);
+      }
+      return evaluateExpression(expression.arguments.at(-1)!, resolveProperty, depth + 1, scope);
+    }
+    const lambdaFunction = LAMBDA_FUNCTIONS.has(name) ? name : null;
+    const values: Evaluable[] = expression.arguments.map((item, position) => toCallbackValue(item, lambdaFunction !== null && position === 1 && expression.arguments.length === 2, resolveProperty, depth, scope));
+    return evaluateCall(expression.name, values, { depth: depth + 1, resolveProperty, scope });
   }
   if (expression.kind === "method") {
-    const receiver = evaluateExpression(expression.target, resolveProperty, depth + 1);
-    const arguments_ = expression.arguments.map((item) => evaluateExpression(item, resolveProperty, depth + 1));
-    return evaluateCall(expression.name, [receiver, ...arguments_]);
+    const lambdaFunction = LAMBDA_FUNCTIONS.has(expression.name.toLocaleLowerCase("en-US")) ? expression.name : null;
+    const receiver = evaluateExpression(expression.target, resolveProperty, depth + 1, scope);
+    const arguments_: Evaluable[] = expression.arguments.map((item, position) => toCallbackValue(item, lambdaFunction !== null && expression.arguments.length === 1 && position === 0, resolveProperty, depth, scope));
+    return evaluateCall(expression.name, [receiver, ...arguments_], { depth: depth + 1, resolveProperty, scope });
   }
   return null;
+}
+
+/** B3: argumento em slot de callback vira lambda implícita quando referencia variáveis (current/index). */
+function toCallbackValue(item: Expression, isCallbackSlot: boolean, resolveProperty: (name: string) => FormulaValue, depth: number, scope: Map<string, FormulaValue>): Evaluable {
+  if (isCallbackSlot && (item.kind === "lambda" || usesVariable(item))) {
+    if (item.kind === "lambda") return { __lambda: true, parameters: item.parameters, body: item.body };
+    return { __lambda: true, parameters: ["current", "index"], body: item };
+  }
+  return evaluateExpression(item, resolveProperty, depth + 1, scope);
 }
 
 export function evaluateFormula(expression: string, resolveProperty: (name: string) => FormulaValue): FormulaEvaluation {
@@ -621,27 +918,69 @@ export function evaluateFormula(expression: string, resolveProperty: (name: stri
 const SUPPORTED_FORMULA_FUNCTIONS = new Set([
   "and", "or", "not", "if", "ifs", "empty", "length", "format", "contains", "includes", "substring", "replace",
   "literalreplace", "replacetext", "match", "matchall", "test", "map", "filter", "reduce",
+  // B3: listas com lambda (current/index), toNumber/sign/repeat/link, let/lets e getters.
+  "find", "findindex", "some", "every", "count", "let", "lets", "tonumber", "sign", "repeat", "link",
+  "year", "month", "day", "date", "weekday", "hour", "minute", "second", "millisecond", "week",
+  "url", "label", "name", "email",
   "lower", "lowercase", "upper", "uppercase", "trim", "split", "join", "first", "last", "at", "now", "dateadd",
   "datesubtract", "parsedate", "datebetween", "timestamp", "fromtimestamp", "formatdate", "add", "subtract", "minus",
   "multiply", "divide", "mod", "pow", "abs", "round", "ceil", "floor", "sqrt", "cbrt", "exp", "ln", "log10",
   "log2", "min", "max", "sum", "mean", "median", "pi", "e",
 ]);
 
-function validateExpressionTree(expression: Expression, propertyNames: Set<string>): string | null {
+function validateExpressionTree(expression: Expression, propertyNames: Set<string>, scope: Set<string> = new Set()): string | null {
   if (expression.kind === "array") {
-    for (const item of expression.values) { const error = validateExpressionTree(item, propertyNames); if (error) return error; }
+    for (const item of expression.values) { const error = validateExpressionTree(item, propertyNames, scope); if (error) return error; }
     return null;
   }
-  if (expression.kind === "unary") return validateExpressionTree(expression.value, propertyNames);
-  if (expression.kind === "binary") return validateExpressionTree(expression.left, propertyNames) ?? validateExpressionTree(expression.right, propertyNames);
-  if (expression.kind === "conditional") return validateExpressionTree(expression.condition, propertyNames)
-    ?? validateExpressionTree(expression.yes, propertyNames)
-    ?? validateExpressionTree(expression.no, propertyNames);
+  if (expression.kind === "unary") return validateExpressionTree(expression.value, propertyNames, scope);
+  if (expression.kind === "binary") {
+    const leftError = validateExpressionTree(expression.left, propertyNames, scope);
+    if (leftError) return leftError;
+    const rightScope = new Set(scope);
+    collectLetNames(expression.left, rightScope);
+    return validateExpressionTree(expression.right, propertyNames, rightScope);
+  }
+  if (expression.kind === "conditional") {
+    const conditionError = validateExpressionTree(expression.condition, propertyNames, scope);
+    if (conditionError) return conditionError;
+    const branchScope = new Set(scope);
+    collectLetNames(expression.condition, branchScope);
+    return validateExpressionTree(expression.yes, propertyNames, branchScope)
+      ?? validateExpressionTree(expression.no, propertyNames, branchScope);
+  }
+  // B3: lambda — o corpo valida com current/index no escopo.
+  if (expression.kind === "lambda") {
+    const lambdaScope = new Set(scope);
+    for (const parameter of expression.parameters) lambdaScope.add(parameter);
+    return validateExpressionTree(expression.body, propertyNames, lambdaScope);
+  }
+  // B3: variável — definida por let/lets (escopo), lambda ou atalho de propriedade.
+  if (expression.kind === "variable") {
+    if (scope.has(expression.name)) return null;
+    if (propertyNames.has(expression.name.toLocaleLowerCase("pt-BR"))) return null;
+    return `Variável não definida: ${expression.name}`;
+  }
+  // B3: getter sem parênteses.
+  if (expression.kind === "member") {
+    if (!MEMBER_NAMES.has(expression.name.toLocaleLowerCase("en-US"))) return `Membro não suportado: ${expression.name}`;
+    return validateExpressionTree(expression.target, propertyNames, scope);
+  }
   if (expression.kind === "method") {
-    if (!SUPPORTED_FORMULA_FUNCTIONS.has(expression.name.toLocaleLowerCase("en-US"))) return `Método não suportado: ${expression.name}`;
-    return validateExpressionTree(expression.target, propertyNames)
-      ?? expression.arguments.map((item) => validateExpressionTree(item, propertyNames)).find(Boolean)
-      ?? null;
+    const methodName = expression.name.toLocaleLowerCase("en-US");
+    if (!SUPPORTED_FORMULA_FUNCTIONS.has(methodName)) return `Método não suportado: ${expression.name}`;
+    const targetError = validateExpressionTree(expression.target, propertyNames, scope);
+    if (targetError) return targetError;
+    const argumentScope = new Set(scope);
+    collectLetNames(expression.target, argumentScope);
+    let error: string | null = null;
+    expression.arguments.forEach((item, position) => {
+      const isCallbackSlot = LAMBDA_FUNCTIONS.has(methodName) && expression.arguments.length === 1 && position === 0;
+      const itemScope = isCallbackSlot ? withLambdaScope(argumentScope) : argumentScope;
+      if (!error) error = validateExpressionTree(item, propertyNames, itemScope);
+      if (!error) collectLetNames(item, argumentScope);
+    });
+    return error;
   }
   if (expression.kind === "call") {
     const name = expression.name.toLocaleLowerCase("en-US");
@@ -651,9 +990,35 @@ function validateExpressionTree(expression: Expression, propertyNames: Set<strin
       return propertyNames.has(propertyName) ? null : `A propriedade “${expression.arguments[0].value}” não existe nesta base.`;
     }
     if (!SUPPORTED_FORMULA_FUNCTIONS.has(name)) return `Função não suportada: ${expression.name}`;
-    return expression.arguments.map((item) => validateExpressionTree(item, propertyNames)).find(Boolean) ?? null;
+    if ((name === "let" || name === "lets") && (expression.arguments.length < 3 || expression.arguments.length % 2 === 0)) return `${name} precisa de (nome, valor, expressão): let(nome, valor, …).`;
+    let error: string | null = null;
+    const argumentScope = new Set(scope);
+    expression.arguments.forEach((item, position) => {
+      if (name === "let" || name === "lets") {
+        const isNameSlot = position % 2 === 0 && position < expression.arguments.length - 1;
+        if (isNameSlot && item.kind === "variable") {
+          argumentScope.add(item.name);
+          return;
+        }
+        if (!error) error = validateExpressionTree(item, propertyNames, argumentScope);
+        return;
+      }
+      const isCallbackSlot = LAMBDA_FUNCTIONS.has(name) && position === 1 && expression.arguments.length === 2;
+      const itemScope = isCallbackSlot ? withLambdaScope(argumentScope) : argumentScope;
+      if (!error) error = validateExpressionTree(item, propertyNames, itemScope);
+      if (!error) collectLetNames(item, argumentScope);
+    });
+    return error;
   }
   return null;
+}
+
+/** Escopo do corpo de uma lambda: current e index disponíveis. */
+function withLambdaScope(scope: Set<string>): Set<string> {
+  const lambdaScope = new Set(scope);
+  lambdaScope.add("current");
+  lambdaScope.add("index");
+  return lambdaScope;
 }
 
 export function validateFormula(expression: string, propertyNames: string[]): string | null {
@@ -670,6 +1035,7 @@ export function validateFormula(expression: string, propertyNames: string[]): st
 export function formatFormulaValue(value: FormulaValue): string {
   if (value === null) return "";
   if (Array.isArray(value)) return value.map(formatFormulaValue).join(", ");
+  if (isLink(value)) return value.label || value.url;
   if (isRecord(value)) {
     const name = recordField(value, "Nome");
     return typeof name === "string" && name ? name : JSON.stringify(value);
