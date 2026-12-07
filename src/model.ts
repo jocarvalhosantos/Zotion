@@ -47,6 +47,8 @@ export interface ContentBlock {
   groupId?: string;
   meeting?: MeetingNotesData;
   details?: string;
+  /** B1: estado colapsado de toggle (filhos ocultos). */
+  collapsed?: boolean;
   imageData?: string;
   caption?: string;
   url?: string;
@@ -59,6 +61,8 @@ export interface ContentBlock {
   equation?: string;
   /** Conteúdo Markdown do bloco de tabela. */
   tableMarkdown?: string;
+  /** B1: blocos filhos (aninhamento). Toggle renderiza os filhos colapsados; listas podem indentar. */
+  children?: ContentBlock[];
 }
 
 export type TaskStatus = "Not started" | "In progress" | "Done";

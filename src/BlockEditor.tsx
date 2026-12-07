@@ -9,6 +9,23 @@ import type { DraggableAttributes } from "@dnd-kit/core";
 import { makeId } from "./model";
 import type { ContentBlock, BlockType, Page } from "./model";
 import { createEmptyMeetingData } from "./model";
+import {
+  cloneBlock,
+  findBlock,
+  findBlockPath,
+  findParent,
+  flattenBlocks,
+  indentBlockInTree,
+  insertBlockInTree,
+  moveSiblingInTree,
+  outdentBlockInTree,
+  reidBlock,
+  removeBlockInTree,
+  replaceBlockInTree,
+  replaceBlocksInTree,
+  siblingsAtPath,
+  updateBlockInTree,
+} from "./blockTree";
 import { MeetingNotesBlock } from "./MeetingNotesBlock";
 import { deleteMeetingAudioForBlock, listMeetingAudioSegments } from "./meetingAudioStore";
 import { BlockColorMenu, BookmarkBlock, ImageBlock, PageLinkBlock, ToggleBlock } from "./EditorExtensions";
@@ -263,27 +280,31 @@ function markdownShortcutType(text: string): BlockType | undefined {
   return undefined;
 }
 
-function moveBlock(blocks: ContentBlock[], index: number, step: -1 | 1): ContentBlock[] {
-  const nextIndex = index + step;
-  if (nextIndex < 0 || nextIndex >= blocks.length) return blocks;
-  const next = [...blocks];
-  [next[index], next[nextIndex]] = [next[nextIndex], next[index]];
-  return next;
+// B1: movimento de blocos por id, em qualquer profundidade da árvore.
+function moveBlockId(blocks: ContentBlock[], id: string, step: -1 | 1): ContentBlock[] {
+  const path = findBlockPath(blocks, id);
+  if (!path) return blocks;
+  const siblings = siblingsAtPath(blocks, path.slice(0, -1));
+  const index = path[path.length - 1];
+  if (!siblings) return blocks;
+  return moveSiblingInTree(blocks, id, index + step);
 }
 
-function moveSelectedBlocks(blocks: ContentBlock[], selectedIds: string[], step: -1 | 1): ContentBlock[] {
+/** Move a seleção (blocos contíguos na ordem de leitura) um passo para cima/baixo. */
+function moveSelectedBlocksId(blocks: ContentBlock[], selectedIds: string[], step: -1 | 1): ContentBlock[] {
   const selected = new Set(selectedIds);
-  const next = [...blocks];
+  const order = flattenBlocks(blocks);
+  let next = blocks;
   if (step === -1) {
-    for (let index = 1; index < next.length; index += 1) {
-      if (selected.has(next[index].id) && !selected.has(next[index - 1].id)) {
-        [next[index - 1], next[index]] = [next[index], next[index - 1]];
+    for (let index = 1; index < order.length; index += 1) {
+      if (selected.has(order[index].id) && !selected.has(order[index - 1].id)) {
+        next = moveBlockId(next, order[index].id, -1);
       }
     }
   } else {
-    for (let index = next.length - 2; index >= 0; index -= 1) {
-      if (selected.has(next[index].id) && !selected.has(next[index + 1].id)) {
-        [next[index], next[index + 1]] = [next[index + 1], next[index]];
+    for (let index = order.length - 2; index >= 0; index -= 1) {
+      if (selected.has(order[index].id) && !selected.has(order[index + 1].id)) {
+        next = moveBlockId(next, order[index].id, 1);
       }
     }
   }
@@ -291,7 +312,8 @@ function moveSelectedBlocks(blocks: ContentBlock[], selectedIds: string[], step:
 }
 
 function blockPlainText(block: ContentBlock): string {
-  if (block.type === "toggle") return [block.text, block.details].filter(Boolean).join("\n");
+  // B1: toggle leva o texto dos filhos (recursivo); `details` foi migrado p/ children.
+  if (block.type === "toggle") return [block.text, ...(block.children ?? []).map(blockPlainText)].filter(Boolean).join("\n");
   if (block.type === "image") return block.caption || block.text || "Imagem";
   if (block.type === "bookmark") return [block.text, block.url].filter(Boolean).join("\n");
   if (block.type === "toc") return "Sumário";
@@ -334,7 +356,13 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
   const [calloutIconBlockId, setCalloutIconBlockId] = useState<string | null>(null);
   const { confirm: askConfirm, dialog: confirmDialog } = useConfirm();
   const selectedBlockSet = new Set(selectedBlockIds);
-  const activeSlashQuery = blocks.find((block) => block.id === slashBlockId)?.text;
+
+  // B1: ordem de leitura da árvore (pais antes dos filhos). Seleção, navegação
+  // por setas e numeração usam a lista plana; mutações usam os ops de blockTree.
+  const flatBlocks = flattenBlocks(blocks);
+  const flatIndexById = new Map(flatBlocks.map((item, index) => [item.id, index]));
+
+  const activeSlashQuery = flatBlocks.find((block) => block.id === slashBlockId)?.text;
 
   useEffect(() => {
     if (slashBlockId) document.getElementById(`slash-option-${slashBlockId}-${slashIndex}`)?.scrollIntoView({ block: "nearest" });
@@ -387,8 +415,8 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
   };
 
   const selectRange = (anchorId: string, targetId: string) => {
-    const anchorIndex = blocks.findIndex((block) => block.id === anchorId);
-    const targetIndex = blocks.findIndex((block) => block.id === targetId);
+    const anchorIndex = flatIndexById.get(anchorId) ?? -1;
+    const targetIndex = flatIndexById.get(targetId) ?? -1;
     if (anchorIndex < 0 || targetIndex < 0) {
       setSelectedBlockIds([targetId]);
       setSelectionAnchorId(targetId);
@@ -397,15 +425,15 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     }
     const first = Math.min(anchorIndex, targetIndex);
     const last = Math.max(anchorIndex, targetIndex);
-    setSelectedBlockIds(blocks.slice(first, last + 1).map((block) => block.id));
+    setSelectedBlockIds(flatBlocks.slice(first, last + 1).map((block) => block.id));
     setSelectionAnchorId(anchorId);
     setSelectionCursorId(targetId);
   };
 
-  const getSelectedBlocks = () => blocks.filter((block) => selectedBlockSet.has(block.id));
+  const getSelectedBlocks = () => flatBlocks.filter((block) => selectedBlockSet.has(block.id));
 
   const selectedContentBlocks = getSelectedBlocks();
-  const selectedIndices = selectedContentBlocks.map((block) => blocks.findIndex((item) => item.id === block.id));
+  const selectedIndices = selectedContentBlocks.map((block) => flatIndexById.get(block.id) ?? -1);
   const selectionIsContiguous = selectedIndices.length === selectedBlockIds.length
     && selectedIndices.length > 0
     && Math.max(...selectedIndices) - Math.min(...selectedIndices) === selectedIndices.length - 1;
@@ -417,8 +445,9 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     && selectedContentBlocks.length > 1
     && selectedContentBlocks.every((block) => !block.groupId);
 
+  // B1: mutação por id — encontra o bloco em qualquer profundidade da árvore.
   const updateBlock = (id: string, update: Partial<ContentBlock>) => {
-    onChange(blocks.map((block) => (block.id === id ? { ...block, ...update } : block)));
+    onChange(updateBlockInTree(blocks, id, update));
   };
 
   const removeMeetingBlocks = async (removedBlocks: ContentBlock[], commit: () => void) => {
@@ -528,64 +557,79 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
   };
 
   const applyCommand = (blockId: string, command: BlockCommand) => {
-    updateBlock(blockId, {
+    const previous = findBlock(blocks, blockId);
+    let next = updateBlockInTree(blocks, blockId, {
       type: command.type, text: "", rich: undefined, checked: false,
       meeting: command.type === "meeting" ? createEmptyMeetingData() : undefined,
       details: undefined, imageData: undefined, caption: undefined, url: undefined, targetPageId: undefined,
       equation: command.type === "equation" ? "" : undefined,
       tableMarkdown: command.type === "table" ? DEFAULT_TABLE_MARKDOWN : undefined,
       language: command.type === "code" ? "plaintext" : undefined,
+      // B1: novo toggle já nasce com um parágrafo filho para escrever dentro.
+      children: command.type === "toggle" ? [{ id: makeId("block"), type: "paragraph", text: "" }] : undefined,
     });
+    // B1: saindo do toggle, os filhos são promovidos a irmãos logo após o bloco.
+    if (previous?.type === "toggle" && command.type !== "toggle") {
+      let afterId = blockId;
+      for (const child of previous.children ?? []) {
+        next = insertBlockInTree(next, child, afterId);
+        afterId = child.id;
+      }
+    }
+    onChange(next);
     setSlashBlockId(null);
     setSlashIndex(0);
     setMenuBlockId(null);
     focusBlock(blockId, 0);
   };
 
-  const insertAfter = (index: number, text = "", type: BlockType = "paragraph") => {
+  // B1: inserção/exclusão/duplicação por id (valem para blocos aninhados).
+  const insertAfterId = (id: string, text = "", type: BlockType = "paragraph") => {
     const block: ContentBlock = { id: makeId("block"), type, text, checked: false, meeting: type === "meeting" ? createEmptyMeetingData() : undefined };
-    const next = [...blocks];
-    next.splice(index + 1, 0, block);
-    onChange(next);
+    onChange(insertBlockInTree(blocks, block, id));
     setSlashBlockId(null);
     focusBlock(block.id, 0);
   };
 
-  const deleteBlock = (index: number) => {
-    const removedBlock = blocks[index];
+  const deleteBlockId = (id: string) => {
+    const removedBlock = findBlock(blocks, id);
+    if (!removedBlock) return;
+    const removedFlatIndex = flatIndexById.get(id) ?? 0;
+    const flatCount = flatBlocks.length;
     if (removedBlock.type === "meeting") {
       void removeMeetingBlocks([removedBlock], () => {
-        if (blocks.length === 1) updateBlock(removedBlock.id, { type: "paragraph", text: "", checked: false, meeting: undefined });
-        else onChange(blocks.filter((_, itemIndex) => itemIndex !== index));
+        if (flatCount === 1) updateBlock(removedBlock.id, { type: "paragraph", text: "", checked: false, meeting: undefined, children: undefined });
+        else onChange(removeBlockInTree(blocks, removedBlock.id));
         setMenuBlockId(null);
       });
       return;
     }
-    if (blocks.length === 1) {
-      updateBlock(blocks[0].id, { type: "paragraph", text: "", checked: false, details: undefined, imageData: undefined, caption: undefined, url: undefined, targetPageId: undefined });
+    if (flatCount === 1) {
+      updateBlock(removedBlock.id, { type: "paragraph", text: "", checked: false, details: undefined, imageData: undefined, caption: undefined, url: undefined, targetPageId: undefined, children: undefined });
       setMenuBlockId(null);
-      focusBlock(blocks[0].id, 0);
+      focusBlock(removedBlock.id, 0);
       return;
     }
-    const next = blocks.filter((_, itemIndex) => itemIndex !== index);
+    const next = removeBlockInTree(blocks, removedBlock.id);
     onChange(next);
     setMenuBlockId(null);
-    focusBlock(next[Math.max(0, index - 1)].id);
+    const flat = flattenBlocks(next);
+    focusBlock(flat[Math.max(0, removedFlatIndex - 1)]?.id ?? flat[0].id);
   };
 
-  const duplicateBlock = (index: number) => {
-    const original = blocks[index];
-    const duplicate = { ...original, id: makeId("block") };
-    const next = [...blocks];
-    next.splice(index + 1, 0, duplicate);
-    onChange(next);
+  const duplicateBlockId = (id: string) => {
+    const original = findBlock(blocks, id);
+    if (!original) return;
+    const duplicate = reidBlock(original, makeId);
+    onChange(insertBlockInTree(blocks, duplicate, id));
     setMenuBlockId(null);
     focusBlock(duplicate.id);
   };
 
   const rememberCopiedBlocks = (copiedBlocks: ContentBlock[]) => {
     const copyId = makeId("copy");
-    const stored = copiedBlocks.map((block) => ({ ...block }));
+    // B1: clone profundo — a cópia não muda se o original (ou seus filhos) mudar.
+    const stored = copiedBlocks.map((block) => cloneBlock(block));
     richBlockClipboard.set(copyId, stored);
     if (richBlockClipboard.size > 50) {
       const oldestCopyId = richBlockClipboard.keys().next().value;
@@ -636,17 +680,22 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
   const duplicateSelectedBlocks = () => {
     const selected = getSelectedBlocks();
     if (!selected.length) return;
-    const lastSelectedIndex = blocks.reduce((last, block, index) => selectedBlockSet.has(block.id) ? index : last, -1);
     const preservesGroup = selected.length > 1 && Boolean(selected[0].groupId) && selected.every((block) => block.groupId === selected[0].groupId);
     const duplicateGroupId = preservesGroup ? makeId("block-group") : undefined;
     const duplicates = selected.map((block) => {
-      const duplicate = { ...block, id: makeId("block") };
+      // B1: re-id profundo — filhos duplicados não colidem com a subárvore original.
+      const duplicate = reidBlock(block, makeId);
       if (duplicateGroupId) duplicate.groupId = duplicateGroupId;
       else delete duplicate.groupId;
       return duplicate;
     });
-    const next = [...blocks];
-    next.splice(lastSelectedIndex + 1, 0, ...duplicates);
+    // Insere cada cópia depois do último selecionado (encadeando os ids).
+    let next = blocks;
+    let afterId = selected[selected.length - 1].id;
+    for (const duplicate of duplicates) {
+      next = insertBlockInTree(next, duplicate, afterId);
+      afterId = duplicate.id;
+    }
     onChange(next);
     setSelectedBlockIds(duplicates.map((block) => block.id));
     setSelectionAnchorId(duplicates[0].id);
@@ -658,36 +707,43 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
   const deleteSelectedBlocks = () => {
     const selected = getSelectedBlocks();
     if (!selected.length) return;
-    const firstSelectedIndex = blocks.findIndex((block) => selectedBlockSet.has(block.id));
+    const firstSelectedIndex = flatIndexById.get(selected[0].id) ?? 0;
     void removeMeetingBlocks(selected, () => {
-      let next = blocks.filter((block) => !selectedBlockSet.has(block.id));
-      if (!next.length) next = [{ id: makeId("block"), type: "paragraph", text: "" }];
+      let next = blocks;
+      for (const id of selectedBlockIds) next = removeBlockInTree(next, id);
+      if (!flattenBlocks(next).length) next = [{ id: makeId("block"), type: "paragraph", text: "" }];
       onChange(next);
       clearSelection();
       setMenuBlockId(null);
-      focusBlock(next[Math.min(firstSelectedIndex, next.length - 1)].id, 0);
+      const flat = flattenBlocks(next);
+      focusBlock(flat[Math.min(firstSelectedIndex, flat.length - 1)].id, 0);
     });
   };
 
   const moveSelection = (step: -1 | 1) => {
     if (!selectedBlockIds.length) return;
-    onChange(moveSelectedBlocks(blocks, selectedBlockIds, step));
+    onChange(moveSelectedBlocksId(blocks, selectedBlockIds, step));
   };
 
   const groupSelectedBlocks = () => {
     if (!canGroupSelection) return;
     const groupId = makeId("block-group");
-    onChange(blocks.map((block) => selectedBlockSet.has(block.id) ? { ...block, groupId } : block));
+    let next = blocks;
+    for (const id of selectedBlockIds) next = updateBlockInTree(next, id, { groupId });
+    onChange(next);
   };
 
   const ungroupSelectedBlocks = () => {
     if (!canUngroupSelection || !selectedGroupId) return;
-    onChange(blocks.map((block) => {
-      if (block.groupId !== selectedGroupId) return block;
-      const ungrouped = { ...block };
+    let next = blocks;
+    for (const id of selectedBlockIds) {
+      const target = findBlock(next, id);
+      if (!target || target.groupId !== selectedGroupId) continue;
+      const ungrouped = { ...cloneBlock(target) };
       delete ungrouped.groupId;
-      return ungrouped;
-    }));
+      next = replaceBlockInTree(next, id, ungrouped);
+    }
+    onChange(next);
   };
 
   const handleBlockMouseDown = (event: ReactMouseEvent<HTMLDivElement>, blockId: string) => {
@@ -699,7 +755,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       const next = selectedBlockSet.has(blockId)
         ? selectedBlockIds.filter((id) => id !== blockId)
         : [...selectedBlockIds, blockId];
-      const order = new Map(blocks.map((block, index) => [block.id, index]));
+      const order = new Map(flatBlocks.map((block, index) => [block.id, index]));
       setSelectedBlockIds(next.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0)));
       setSelectionAnchorId(blockId);
       setSelectionCursorId(blockId);
@@ -709,16 +765,17 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     focusBlock(blockId);
   };
 
-  const applyPastedBlocks = (copiedBlocks: ContentBlock[], block: ContentBlock, index: number, head: string, tail: string) => {
+  const applyPastedBlocks = (copiedBlocks: ContentBlock[], block: ContentBlock, head: string, tail: string) => {
     const replacements: ContentBlock[] = [];
-    if (head) replacements.push({ ...block, text: head });
+    if (head) replacements.push({ ...cloneBlock(block), text: head });
     const copiedGroupCounts = new Map<string, number>();
     for (const copied of copiedBlocks) {
       if (copied.groupId) copiedGroupCounts.set(copied.groupId, (copiedGroupCounts.get(copied.groupId) ?? 0) + 1);
     }
     const pastedGroupIds = new Map<string, string>();
     const pasted = copiedBlocks.map((copied) => {
-      const pastedBlock = { ...copied, id: makeId("block") };
+      // B1: re-id profundo — subárvores coladas não colidem com os originais.
+      const pastedBlock = reidBlock(copied, makeId);
       if (copied.groupId && (copiedGroupCounts.get(copied.groupId) ?? 0) > 1) {
         if (!pastedGroupIds.has(copied.groupId)) pastedGroupIds.set(copied.groupId, makeId("block-group"));
         pastedBlock.groupId = pastedGroupIds.get(copied.groupId)!;
@@ -728,16 +785,15 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       return pastedBlock;
     });
     replacements.push(...pasted);
-    if (tail) replacements.push({ ...block, id: makeId("block"), text: tail });
+    if (tail) replacements.push({ ...cloneBlock(block), id: makeId("block"), text: tail });
 
-    const next = [...blocks];
-    next.splice(index, 1, ...replacements);
-    onChange(next);
+    // B1: substitui o bloco pelo conjunto de blocos, na mesma posição na árvore.
+    onChange(replaceBlocksInTree(blocks, block.id, replacements));
     setMenuBlockId(null);
     focusBlock((tail ? replacements.at(-1) : pasted.at(-1))!.id, 0);
   };
 
-  const pasteBlock = (event: ClipboardEvent<HTMLElement | HTMLTextAreaElement>, block: ContentBlock, index: number) => {
+  const pasteBlock = (event: ClipboardEvent<HTMLElement | HTMLTextAreaElement>, block: ContentBlock) => {
     const html = event.clipboardData.getData("text/html");
     const copyId = html.match(/<!--\s*workspace-lab:(copy-[a-f0-9-]+)\s*-->/i)?.[1];
     const input = event.currentTarget as HTMLTextAreaElement | HTMLElement;
@@ -749,12 +805,12 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       const tail = isTextarea ? block.text.slice((input as HTMLTextAreaElement).selectionEnd) : block.text.slice(caretOffset(input as HTMLElement));
       const cached = richBlockClipboard.get(copyId);
       if (cached?.length) {
-        applyPastedBlocks(cached, block, index, head, tail);
+        applyPastedBlocks(cached, block, head, tail);
         return;
       }
       // After a reload the in-memory copy is gone; recover it from IndexedDB.
       void loadRichCopy(copyId).then((loaded) => {
-        if (loaded?.length) applyPastedBlocks(loaded, block, index, head, tail);
+        if (loaded?.length) applyPastedBlocks(loaded, block, head, tail);
       }).catch(() => setCopyNotice("A cópia rich expirou. Cole o texto novamente normalmente."));
       return;
     }
@@ -769,12 +825,12 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       const webBlocks = htmlToBlocks(html);
       const isSinglePlainParagraph = webBlocks.length === 1 && webBlocks[0].type === "paragraph" && !(webBlocks[0].rich ?? "").includes("<");
       if (webBlocks.length && !isSinglePlainParagraph) {
-        applyPastedBlocks(webBlocks, block, index, head, tail);
+        applyPastedBlocks(webBlocks, block, head, tail);
         return;
       }
     }
     if (plainText.includes("\n")) {
-      applyPastedBlocks(plainText.split("\n").map((line) => ({ id: makeId("block"), type: "paragraph" as const, text: line })), block, index, head, tail);
+      applyPastedBlocks(plainText.split("\n").map((line) => ({ id: makeId("block"), type: "paragraph" as const, text: line })), block, head, tail);
       return;
     }
     if (plainText) document.execCommand("insertText", false, plainText);
@@ -784,7 +840,7 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
   const onTextChange = (block: ContentBlock, text: string, input: HTMLTextAreaElement) => {
     const shortcutType = block.type === "paragraph" && markdownShortcutType(text);
     if (shortcutType) {
-      updateBlock(block.id, { type: shortcutType, text: "", checked: false });
+      updateBlock(block.id, shortcutType === "toggle" ? { type: shortcutType, text: "", checked: false, children: [{ id: makeId("block"), type: "paragraph", text: "" }] } : { type: shortcutType, text: "", checked: false });
       setSlashBlockId(null);
       setMenuBlockId(null);
       // Mesma restauração de foco do caminho de comando (applyCommand): o
@@ -851,7 +907,8 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     }
   };
 
-  const onBlockKeyDown = (event: ReactKeyboardEvent<HTMLElement>, block: ContentBlock, index: number, element: HTMLElement, slash: { open: boolean; visible: boolean; matches: BlockCommand[] }) => {
+  const onBlockKeyDown = (event: ReactKeyboardEvent<HTMLElement>, block: ContentBlock, element: HTMLElement, slash: { open: boolean; visible: boolean; matches: BlockCommand[] }) => {
+    const index = flatIndexById.get(block.id) ?? 0;
     const isEditable = element.classList.contains("block-editable");
     const selection = window.getSelection();
     const collapsed = isEditable ? (selection?.isCollapsed ?? true) : (element as HTMLTextAreaElement).selectionStart === (element as HTMLTextAreaElement).selectionEnd;
@@ -903,6 +960,16 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
         return;
       }
     }
+    // B1: Tab/Shift+Tab indenta/dedenta o bloco (estilo Notion), em qualquer profundidade.
+    if (event.key === "Tab" && !hasCommandModifier) {
+      event.preventDefault();
+      const next = event.shiftKey ? outdentBlockInTree(blocks, block.id) : indentBlockInTree(blocks, block.id);
+      if (next !== blocks) {
+        onChange(next);
+        focusBlock(block.id);
+      }
+      return;
+    }
     if (hasCommandModifier && event.key.toLowerCase() === "a" && !selectedBlockSet.has(block.id)) {
       event.preventDefault();
       setSelectedBlockIds([block.id]);
@@ -921,21 +988,21 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       return;
     }
     if (event.shiftKey && !hasCommandModifier && (event.key === "ArrowUp" || event.key === "ArrowDown") && selectedBlockSet.has(block.id)) {
-      const currentIndex = blocks.findIndex((item) => item.id === (selectionCursorId ?? block.id));
+      const currentIndex = flatIndexById.get(selectionCursorId ?? block.id) ?? index;
       const targetIndex = currentIndex + (event.key === "ArrowUp" ? -1 : 1);
-      if (targetIndex >= 0 && targetIndex < blocks.length) {
+      if (targetIndex >= 0 && targetIndex < flatBlocks.length) {
         event.preventDefault();
-        selectRange(selectionAnchorId ?? block.id, blocks[targetIndex].id);
-        focusBlock(blocks[targetIndex].id);
+        selectRange(selectionAnchorId ?? block.id, flatBlocks[targetIndex].id);
+        focusBlock(flatBlocks[targetIndex].id);
       }
       return;
     }
     if (!hasCommandModifier && !event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown") && selectedBlockSet.has(block.id)) {
-      const currentIndex = blocks.findIndex((item) => item.id === block.id);
+      const currentIndex = flatIndexById.get(block.id) ?? index;
       const targetIndex = currentIndex + (event.key === "ArrowUp" ? -1 : 1);
-      if (targetIndex >= 0 && targetIndex < blocks.length) {
+      if (targetIndex >= 0 && targetIndex < flatBlocks.length) {
         event.preventDefault();
-        const targetId = blocks[targetIndex].id;
+        const targetId = flatBlocks[targetIndex].id;
         setSelectedBlockIds([targetId]);
         setSelectionAnchorId(targetId);
         setSelectionCursorId(targetId);
@@ -963,8 +1030,9 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       // S4: Enter após um título cria um parágrafo, nunca outro título (comportamento do Notion).
       const nextType: BlockType = block.type === "heading1" || block.type === "heading2" || block.type === "heading3" ? "paragraph" : block.type;
       const nextBlock: ContentBlock = { id: makeId("block"), type: nextType, text: after, checked: false, color: block.color, background: block.background };
-      const next = [...blocks];
-      next.splice(index, 1, { ...block, text: before, rich: isEditable && endOffset === block.text.length && startOffset === 0 ? block.rich : undefined }, nextBlock);
+      // B1: divide o bloco (mesma posição na árvore) e insere o irmão seguinte.
+      let next = updateBlockInTree(blocks, block.id, { text: before, rich: isEditable && endOffset === block.text.length && startOffset === 0 ? block.rich : undefined });
+      next = insertBlockInTree(next, nextBlock, block.id);
       onChange(next);
       setSlashBlockId(null);
       focusBlock(nextBlock.id, 0);
@@ -976,13 +1044,13 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       commitEditable(element);
       return;
     }
-    if (event.key === "Backspace" && block.text.length === 0 && blocks.length > 1) {
+    if (event.key === "Backspace" && block.text.length === 0 && flatBlocks.length > 1) {
       event.preventDefault();
-      deleteBlock(index);
+      deleteBlockId(block.id);
     }
   };
 
-  const numberedPositions = blocks.reduce<number[]>((positions, block, index) => {
+  const numberedPositions = flatBlocks.reduce<number[]>((positions, block, index) => {
     positions.push(block.type === "numbered" ? (positions[index - 1] ?? 0) + 1 : 0);
     return positions;
   }, []);
@@ -1001,6 +1069,217 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
     onChange(arrayMove(blocks, from, to));
   };
   const sortableBlockIds = blocks.map((block) => block.id);
+
+  // B1: renderiza a linha do bloco + a subárvore de filhos, recursivamente.
+  // Apenas blocos do topo (depth 0) são arrastáveis; filhos usam alça inativa.
+  const renderBlockRow = (block: ContentBlock, depth: number) => {
+    const flatIndex = flatIndexById.get(block.id) ?? 0;
+    const groupClassName = block.groupId
+      ? ` is-block-grouped${flatIndex === 0 || flatBlocks[flatIndex - 1]?.groupId !== block.groupId ? " is-block-group-start" : ""}${flatIndex === flatBlocks.length - 1 || flatBlocks[flatIndex + 1]?.groupId !== block.groupId ? " is-block-group-end" : ""}`
+      : "";
+    const query = block.text.startsWith("/") ? normalizeCommandSearch(block.text.slice(1).trim()) : "";
+    const matches = query
+      ? COMMANDS.filter((command) => normalizeCommandSearch(`${command.label} ${command.shortcut} ${command.type}`).includes(query))
+      : COMMANDS;
+    const slashMenuOpen = slashBlockId === block.id;
+    const showSlashMenu = slashMenuOpen && matches.length > 0;
+    const parent = findParent(blocks, block.id);
+    const siblings = parent?.children ?? blocks;
+    const siblingIndex = siblings.findIndex((item) => item.id === block.id);
+
+    return (
+      <div
+        className={`block-row block-${block.type}${groupClassName}${isBlockColor(block.color) ? " has-block-text-color" : ""}${isBlockColor(block.background) ? " has-block-background" : ""} ${selectedBlockSet.has(block.id) ? "is-block-selected" : ""}`}
+        style={blockColorStyle(block)}
+        onMouseDown={(event) => handleBlockMouseDown(event, block.id)}
+        onClick={(event) => {
+          if (event.shiftKey) return;
+          setSelectionAnchorId(block.id);
+          setSelectionCursorId(block.id);
+          if (!selectedBlockSet.has(block.id)) setSelectedBlockIds([]);
+        }}
+      >
+      <div className="block-gutter">
+        {depth === 0
+          ? <BlockHandle onOpen={() => setMenuBlockId(menuBlockId === block.id ? null : block.id)} />
+          : <span className="block-handle-spacer" aria-hidden="true"><span className="drag-glyph" aria-hidden="true">⋮≡</span></span>}
+        {menuBlockId === block.id && (
+          <div className="block-menu" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setMenuBlockId(null); } }}>
+            <button type="button" onClick={() => void copyBlock(block)}><Copy size={14} /> Copiar bloco</button>
+            <button type="button" onClick={() => duplicateBlockId(block.id)}><Copy size={14} /> Duplicar</button>
+            <button type="button" onClick={() => { onChange(moveBlockId(blocks, block.id, -1)); setMenuBlockId(null); }} disabled={siblingIndex === 0}><ArrowUp size={14} /> Mover para cima</button>
+            <button type="button" onClick={() => { onChange(moveBlockId(blocks, block.id, 1)); setMenuBlockId(null); }} disabled={siblingIndex === siblings.length - 1}><ArrowDown size={14} /> Mover para baixo</button>
+            <button className="danger-action" type="button" onClick={() => deleteBlockId(block.id)}><Trash2 size={14} /> Excluir</button>
+            <BlockColorMenu block={block} onChange={(update) => updateBlock(block.id, update)} />
+          </div>
+        )}
+      </div>
+
+      {block.type === "code" ? (
+        <CodeBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfterId(block.id)} />
+      ) : block.type === "equation" ? (
+        <EquationBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfterId(block.id)} />
+      ) : block.type === "embed" ? (
+        <EmbedBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfterId(block.id)} />
+      ) : block.type === "table" ? (
+        <TableBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfterId(block.id)} />
+      ) : block.type === "meeting" ? (
+        <MeetingNotesBlock
+          block={block}
+          onChange={(update) => updateBlock(block.id, update)}
+          onRecorderBusyChange={handleRecorderBusyChange}
+        />
+      ) : block.type === "toggle" ? (
+        <ToggleBlock
+          block={block}
+          onChange={(update) => updateBlock(block.id, update)}
+          onInsertAfter={() => insertAfterId(block.id)}
+          onAddChild={() => {
+            const child: ContentBlock = { id: makeId("block"), type: "paragraph", text: "" };
+            updateBlock(block.id, { children: [...(block.children ?? []), child] });
+            focusBlock(child.id, 0);
+          }}
+        />
+      ) : block.type === "image" ? (
+        <ImageBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfterId(block.id)} />
+      ) : block.type === "bookmark" ? (
+        <BookmarkBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfterId(block.id)} />
+      ) : block.type === "pageLink" ? (
+        <PageLinkBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfterId(block.id)} pages={pages} onNavigate={onNavigate} />
+      ) : block.type === "divider" ? (
+        <button className="divider-block" type="button" aria-label="Divisor. Pressione Enter para adicionar um bloco abaixo." onClick={() => insertAfterId(block.id)}><span /></button>
+      ) : block.type === "toc" ? (
+        <div className="block-content-wrap">
+          <TocBlock blocks={flatBlocks} />
+        </div>
+      ) : (
+        <div className="block-content-wrap">
+          {block.type === "todo" && (
+            <button
+              className={`todo-checkbox ${block.checked ? "is-checked" : ""}`}
+              type="button"
+              aria-label={block.checked ? "Marcar tarefa como pendente" : "Marcar tarefa como concluída"}
+              onClick={() => updateBlock(block.id, { checked: !block.checked })}
+            >
+              {block.checked && <span>✓</span>}
+            </button>
+          )}
+          {block.type === "bulleted" && <span className="list-marker bullet-marker" aria-hidden="true">•</span>}
+          {block.type === "numbered" && <span className="list-marker number-marker" aria-hidden="true">{numberedPositions[flatIndex]}.</span>}
+          {block.type === "callout" && (
+            <span className="callout-marker-wrap">
+              <button
+                className="callout-icon-button"
+                type="button"
+                title="Escolher ícone do destaque"
+                aria-label="Escolher ícone do destaque"
+                onClick={(event) => { event.stopPropagation(); setCalloutIconBlockId(calloutIconBlockId === block.id ? null : block.id); }}
+              >
+                {block.calloutIcon ?? "✦"}
+              </button>
+              {calloutIconBlockId === block.id && (
+                <span className="callout-icon-picker popover-menu" role="listbox" aria-label="Escolher ícone do destaque" onMouseDown={(event) => event.preventDefault()} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setCalloutIconBlockId(null); } }}>
+                  <span className="callout-icon-picker-reset"><button type="button" aria-selected={!block.calloutIcon} title="Sem ícone" onClick={() => { updateBlock(block.id, { calloutIcon: undefined }); setCalloutIconBlockId(null); }}>∅</button></span>
+                  {CALLOUT_ICONS.map((icon) => <button type="button" key={icon} role="option" aria-selected={block.calloutIcon === icon} onClick={() => { updateBlock(block.id, { calloutIcon: icon }); setCalloutIconBlockId(null); }}>{icon}</button>)}
+                </span>
+              )}
+            </span>
+          )}
+          {isRichTextBlock(block) ? (
+            <RichTextEditable
+              block={block}
+              tag={block.type === "heading1" ? "h1" : block.type === "heading2" ? "h2" : block.type === "heading3" ? "h3" : "div"}
+              ariaLabel={`Bloco ${block.type.replace("heading", "título ")}`}
+              ariaControls={slashMenuOpen ? `slash-menu-${block.id}` : undefined}
+              ariaActiveDescendant={showSlashMenu ? `slash-option-${block.id}-${Math.min(slashIndex, matches.length - 1)}` : undefined}
+              placeholder={block.type === "paragraph" ? "Digite '/' para ver os comandos..." : undefined}
+              onInput={(element) => {
+                onEditableInput(block, element);
+                if (selectedBlockSet.has(block.id)) clearSelection();
+              }}
+              onKeyDown={(event, element) => onBlockKeyDown(event, block, element, { open: slashMenuOpen, visible: showSlashMenu, matches })}
+              onPaste={(event) => pasteBlock(event, block)}
+              onCopy={(event) => onEditableCopy(event, block)}
+              onCut={(event) => onEditableCut(event, block)}
+              onFocus={() => setMenuBlockId(null)}
+            />
+          ) : (
+            <textarea
+              className="block-input"
+              data-block-id={block.id}
+              aria-label={`Bloco ${block.type.replace("heading", "título ")}`}
+              aria-controls={slashMenuOpen ? `slash-menu-${block.id}` : undefined}
+              aria-activedescendant={showSlashMenu ? `slash-option-${block.id}-${Math.min(slashIndex, matches.length - 1)}` : undefined}
+              rows={Math.max(1, block.text.split("\n").length)}
+              value={block.text}
+              spellCheck
+              placeholder={block.type === "paragraph" ? "Digite '/' para ver os comandos..." : ""}
+              onFocus={() => setMenuBlockId(null)}
+              onChange={(event) => {
+                onTextChange(block, event.target.value, event.target);
+                if (selectedBlockSet.has(block.id)) clearSelection();
+              }}
+              onCopy={(event) => {
+                if (!selectedBlockSet.has(block.id) || event.currentTarget.selectionStart !== event.currentTarget.selectionEnd) return;
+                const copied = getSelectedBlocks();
+                if (!copied.length) return;
+                try {
+                  setRichClipboardData(event.clipboardData, copied);
+                  event.preventDefault();
+                  setCopyNotice(`${copied.length} ${copied.length === 1 ? "bloco copiado" : "blocos copiados"}.`);
+                } catch {
+                  return;
+                }
+              }}
+              onCut={(event) => {
+                if (!selectedBlockSet.has(block.id) || event.currentTarget.selectionStart !== event.currentTarget.selectionEnd) return;
+                const copied = getSelectedBlocks();
+                if (!copied.length) return;
+                try {
+                  setRichClipboardData(event.clipboardData, copied);
+                  event.preventDefault();
+                  deleteSelectedBlocks();
+                } catch {
+                  return;
+                }
+              }}
+              onPaste={(event) => pasteBlock(event, block)}
+              onKeyDown={(event) => onBlockKeyDown(event, block, event.currentTarget, { open: slashMenuOpen, visible: showSlashMenu, matches })}
+            />
+          )}
+          {block.type === "todo" && block.checked && <span className="completed-sr-only">Concluída</span>}
+          {slashMenuOpen && (
+            <div className="slash-menu" id={`slash-menu-${block.id}`} role="listbox" aria-label="Inserir um bloco" onMouseDown={(event) => event.preventDefault()}>
+              <div className="slash-menu-label">TODOS OS BLOCOS · {matches.length} {matches.length === 1 ? "COMANDO" : "COMANDOS"}</div>
+              {!matches.length && <div className="slash-menu-empty">Nenhum comando encontrado. Tente /image, /toggle, /bookmark, /link ou /meet.</div>}
+              {matches.map((command, commandIndex) => (
+                <button
+                  type="button"
+                  role="option"
+                  id={`slash-option-${block.id}-${commandIndex}`}
+                  aria-selected={slashIndex === commandIndex}
+                  className={slashIndex === commandIndex ? "selected" : ""}
+                  key={command.shortcut}
+                  onMouseEnter={() => setSlashIndex(commandIndex)}
+                  onClick={() => applyCommand(block.id, command)}
+                >
+                  <span className={`command-icon command-${command.type}`}>{command.type === "todo" ? "☐" : command.type === "divider" ? "—" : command.type.startsWith("heading") ? "T" : command.type === "quote" ? "“" : command.type === "code" ? "</>" : command.type === "equation" ? "∑" : command.type === "embed" ? "⧉" : command.type === "table" ? "▦" : command.type === "bulleted" ? "•" : command.type === "numbered" ? "1." : command.type === "callout" ? "✦" : command.type === "toggle" ? "▸" : command.type === "image" ? "▧" : command.type === "bookmark" ? "↗" : command.type === "pageLink" ? "↪" : command.type === "meeting" ? "◉" : command.type === "toc" ? "☰" : "¶"}</span>
+                  <span><strong>{command.label}</strong><small>{command.description}</small></span>
+                  <kbd>/{command.shortcut}</kbd>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {block.children?.length ? (
+        <div className={"block-children" + (block.type === "toggle" && block.collapsed ? " is-collapsed" : "")} onClick={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()}>
+          {block.children.map((child) => renderBlockRow(child, depth + 1))}
+        </div>
+      ) : null}
+      </div>
+    );
+  };
 
   return (
     <div className="block-editor" onClick={() => { setMenuBlockId(null); setCalloutIconBlockId(null); }}>
@@ -1029,199 +1308,14 @@ export function BlockEditor({ blocks, onChange, pages = [], onNavigate }: BlockE
       )}
       <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
         <SortableContext items={sortableBlockIds} strategy={verticalListSortingStrategy}>
-        {blocks.map((block, index) => {
-          const groupClassName = block.groupId
-            ? ` is-block-grouped${index === 0 || blocks[index - 1].groupId !== block.groupId ? " is-block-group-start" : ""}${index === blocks.length - 1 || blocks[index + 1].groupId !== block.groupId ? " is-block-group-end" : ""}`
-            : "";
-          const query = block.text.startsWith("/") ? normalizeCommandSearch(block.text.slice(1).trim()) : "";
-          const matches = query
-            ? COMMANDS.filter((command) => normalizeCommandSearch(`${command.label} ${command.shortcut} ${command.type}`).includes(query))
-            : COMMANDS;
-          const slashMenuOpen = slashBlockId === block.id;
-          const showSlashMenu = slashMenuOpen && matches.length > 0;
-
-          return (
-            <SortableBlockRow key={block.id} id={block.id}>
-            <div
-              className={`block-row block-${block.type}${groupClassName}${isBlockColor(block.color) ? " has-block-text-color" : ""}${isBlockColor(block.background) ? " has-block-background" : ""} ${selectedBlockSet.has(block.id) ? "is-block-selected" : ""}`}
-              style={blockColorStyle(block)}
-              onMouseDown={(event) => handleBlockMouseDown(event, block.id)}
-              onClick={(event) => {
-                if (event.shiftKey) return;
-                setSelectionAnchorId(block.id);
-                setSelectionCursorId(block.id);
-                if (!selectedBlockSet.has(block.id)) setSelectedBlockIds([]);
-              }}
-            >
-            <div className="block-gutter">
-              <BlockHandle onOpen={() => setMenuBlockId(menuBlockId === block.id ? null : block.id)} />
-              {menuBlockId === block.id && (
-                <div className="block-menu" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setMenuBlockId(null); } }}>
-                  <button type="button" onClick={() => void copyBlock(block)}><Copy size={14} /> Copiar bloco</button>
-                  <button type="button" onClick={() => duplicateBlock(index)}><Copy size={14} /> Duplicar</button>
-                  <button type="button" onClick={() => { onChange(moveBlock(blocks, index, -1)); setMenuBlockId(null); }} disabled={index === 0}><ArrowUp size={14} /> Mover para cima</button>
-                  <button type="button" onClick={() => { onChange(moveBlock(blocks, index, 1)); setMenuBlockId(null); }} disabled={index === blocks.length - 1}><ArrowDown size={14} /> Mover para baixo</button>
-                  <button className="danger-action" type="button" onClick={() => deleteBlock(index)}><Trash2 size={14} /> Excluir</button>
-                  <BlockColorMenu block={block} onChange={(update) => updateBlock(block.id, update)} />
-                </div>
-              )}
-            </div>
-
-            {block.type === "code" ? (
-              <CodeBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} />
-            ) : block.type === "equation" ? (
-              <EquationBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} />
-            ) : block.type === "embed" ? (
-              <EmbedBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} />
-            ) : block.type === "table" ? (
-              <TableBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} />
-            ) : block.type === "meeting" ? (
-              <MeetingNotesBlock
-                block={block}
-                onChange={(update) => updateBlock(block.id, update)}
-                onRecorderBusyChange={handleRecorderBusyChange}
-              />
-            ) : block.type === "toggle" ? (
-              <ToggleBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} />
-            ) : block.type === "image" ? (
-              <ImageBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} />
-            ) : block.type === "bookmark" ? (
-              <BookmarkBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} />
-            ) : block.type === "pageLink" ? (
-              <PageLinkBlock block={block} onChange={(update) => updateBlock(block.id, update)} onInsertAfter={() => insertAfter(index)} pages={pages} onNavigate={onNavigate} />
-            ) : block.type === "divider" ? (
-              <button className="divider-block" type="button" aria-label="Divisor. Pressione Enter para adicionar um bloco abaixo." onClick={() => insertAfter(index)}><span /></button>
-            ) : block.type === "toc" ? (
-              <div className="block-content-wrap">
-                <TocBlock blocks={blocks} />
-              </div>
-            ) : (
-              <div className="block-content-wrap">
-                {block.type === "todo" && (
-                  <button
-                    className={`todo-checkbox ${block.checked ? "is-checked" : ""}`}
-                    type="button"
-                    aria-label={block.checked ? "Marcar tarefa como pendente" : "Marcar tarefa como concluída"}
-                    onClick={() => updateBlock(block.id, { checked: !block.checked })}
-                  >
-                    {block.checked && <span>✓</span>}
-                  </button>
-                )}
-                {block.type === "bulleted" && <span className="list-marker bullet-marker" aria-hidden="true">•</span>}
-                {block.type === "numbered" && <span className="list-marker number-marker" aria-hidden="true">{numberedPositions[index]}.</span>}
-                {block.type === "callout" && (
-                  <span className="callout-marker-wrap">
-                    <button
-                      className="callout-icon-button"
-                      type="button"
-                      title="Escolher ícone do destaque"
-                      aria-label="Escolher ícone do destaque"
-                      onClick={(event) => { event.stopPropagation(); setCalloutIconBlockId(calloutIconBlockId === block.id ? null : block.id); }}
-                    >
-                      {block.calloutIcon ?? "✦"}
-                    </button>
-                    {calloutIconBlockId === block.id && (
-                      <span className="callout-icon-picker popover-menu" role="listbox" aria-label="Escolher ícone do destaque" onMouseDown={(event) => event.preventDefault()} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setCalloutIconBlockId(null); } }}>
-                        <span className="callout-icon-picker-reset"><button type="button" aria-selected={!block.calloutIcon} title="Sem ícone" onClick={() => { updateBlock(block.id, { calloutIcon: undefined }); setCalloutIconBlockId(null); }}>∅</button></span>
-                        {CALLOUT_ICONS.map((icon) => <button type="button" key={icon} role="option" aria-selected={block.calloutIcon === icon} onClick={() => { updateBlock(block.id, { calloutIcon: icon }); setCalloutIconBlockId(null); }}>{icon}</button>)}
-                      </span>
-                    )}
-                  </span>
-                )}
-                {isRichTextBlock(block) ? (
-                  <RichTextEditable
-                    block={block}
-                    tag={block.type === "heading1" ? "h1" : block.type === "heading2" ? "h2" : block.type === "heading3" ? "h3" : "div"}
-                    ariaLabel={`Bloco ${block.type.replace("heading", "título ")}`}
-                    ariaControls={slashMenuOpen ? `slash-menu-${block.id}` : undefined}
-                    ariaActiveDescendant={showSlashMenu ? `slash-option-${block.id}-${Math.min(slashIndex, matches.length - 1)}` : undefined}
-                    placeholder={block.type === "paragraph" ? "Digite '/' para ver os comandos..." : undefined}
-                    onInput={(element) => {
-                      onEditableInput(block, element);
-                      if (selectedBlockSet.has(block.id)) clearSelection();
-                    }}
-                    onKeyDown={(event, element) => onBlockKeyDown(event, block, index, element, { open: slashMenuOpen, visible: showSlashMenu, matches })}
-                    onPaste={(event) => pasteBlock(event, block, index)}
-                    onCopy={(event) => onEditableCopy(event, block)}
-                    onCut={(event) => onEditableCut(event, block)}
-                    onFocus={() => setMenuBlockId(null)}
-                  />
-                ) : (
-                  <textarea
-                    className="block-input"
-                    data-block-id={block.id}
-                    aria-label={`Bloco ${block.type.replace("heading", "título ")}`}
-                    aria-controls={slashMenuOpen ? `slash-menu-${block.id}` : undefined}
-                    aria-activedescendant={showSlashMenu ? `slash-option-${block.id}-${Math.min(slashIndex, matches.length - 1)}` : undefined}
-                    rows={Math.max(1, block.text.split("\n").length)}
-                    value={block.text}
-                    spellCheck
-                    placeholder={block.type === "paragraph" ? "Digite '/' para ver os comandos..." : ""}
-                    onFocus={() => setMenuBlockId(null)}
-                    onChange={(event) => {
-                      onTextChange(block, event.target.value, event.target);
-                      if (selectedBlockSet.has(block.id)) clearSelection();
-                    }}
-                    onCopy={(event) => {
-                      if (!selectedBlockSet.has(block.id) || event.currentTarget.selectionStart !== event.currentTarget.selectionEnd) return;
-                      const copied = getSelectedBlocks();
-                      if (!copied.length) return;
-                      try {
-                        setRichClipboardData(event.clipboardData, copied);
-                        event.preventDefault();
-                        setCopyNotice(`${copied.length} ${copied.length === 1 ? "bloco copiado" : "blocos copiados"}.`);
-                      } catch {
-                        return;
-                      }
-                    }}
-                    onCut={(event) => {
-                      if (!selectedBlockSet.has(block.id) || event.currentTarget.selectionStart !== event.currentTarget.selectionEnd) return;
-                      const copied = getSelectedBlocks();
-                      if (!copied.length) return;
-                      try {
-                        setRichClipboardData(event.clipboardData, copied);
-                        event.preventDefault();
-                        deleteSelectedBlocks();
-                      } catch {
-                        return;
-                      }
-                    }}
-                    onPaste={(event) => pasteBlock(event, block, index)}
-                    onKeyDown={(event) => onBlockKeyDown(event, block, index, event.currentTarget, { open: slashMenuOpen, visible: showSlashMenu, matches })}
-                  />
-                )}
-                {block.type === "todo" && block.checked && <span className="completed-sr-only">Concluída</span>}
-                {slashMenuOpen && (
-                  <div className="slash-menu" id={`slash-menu-${block.id}`} role="listbox" aria-label="Inserir um bloco" onMouseDown={(event) => event.preventDefault()}>
-                    <div className="slash-menu-label">TODOS OS BLOCOS · {matches.length} {matches.length === 1 ? "COMANDO" : "COMANDOS"}</div>
-                    {!matches.length && <div className="slash-menu-empty">Nenhum comando encontrado. Tente /image, /toggle, /bookmark, /link ou /meet.</div>}
-                    {matches.map((command, commandIndex) => (
-                      <button
-                        type="button"
-                        role="option"
-                        id={`slash-option-${block.id}-${commandIndex}`}
-                        aria-selected={slashIndex === commandIndex}
-                        className={slashIndex === commandIndex ? "selected" : ""}
-                        key={command.shortcut}
-                        onMouseEnter={() => setSlashIndex(commandIndex)}
-                        onClick={() => applyCommand(block.id, command)}
-                      >
-                        <span className={`command-icon command-${command.type}`}>{command.type === "todo" ? "☐" : command.type === "divider" ? "—" : command.type.startsWith("heading") ? "T" : command.type === "quote" ? "“" : command.type === "code" ? "</>" : command.type === "equation" ? "∑" : command.type === "embed" ? "⧉" : command.type === "table" ? "▦" : command.type === "bulleted" ? "•" : command.type === "numbered" ? "1." : command.type === "callout" ? "✦" : command.type === "toggle" ? "▸" : command.type === "image" ? "▧" : command.type === "bookmark" ? "↗" : command.type === "pageLink" ? "↪" : command.type === "meeting" ? "◉" : command.type === "toc" ? "☰" : "¶"}</span>
-                        <span><strong>{command.label}</strong><small>{command.description}</small></span>
-                        <kbd>/{command.shortcut}</kbd>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-            </div>
-            </SortableBlockRow>
-          );
-        })}
+        {blocks.map((block) => (
+          <SortableBlockRow key={block.id} id={block.id}>
+            {renderBlockRow(block, 0)}
+          </SortableBlockRow>
+        ))}
         </SortableContext>
       </DndContext>
-      <button className="add-block-button" type="button" onClick={() => insertAfter(blocks.length - 1)}><Plus size={15} /> Adicionar bloco</button>
+      <button className="add-block-button" type="button" onClick={() => { const last = blocks.at(-1); if (last) insertAfterId(last.id); else onChange([{ id: makeId("block"), type: "paragraph", text: "" }]); }}><Plus size={15} /> Adicionar bloco</button>
       {copyNotice && <div className="block-copy-notice" role="status">{copyNotice}</div>}
       <div className="editor-hint">Digite <kbd>/</kbd> para ver comandos <span>·</span> Use <kbd>#</kbd>, <kbd>-</kbd> ou <kbd>[ ]</kbd> no início da linha <span>·</span> <kbd>Enter</kbd> cria um bloco <span>·</span> Selecione texto e use <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>Ctrl</kbd>+<kbd>I</kbd> <kbd>Ctrl</kbd>+<kbd>E</kbd> <kbd>Ctrl</kbd>+<kbd>K</kbd></div>
     </div>

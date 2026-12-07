@@ -81,7 +81,11 @@ function blockToHtml(block: ContentBlock, usedKatex: { value: boolean }): string
     case "divider": return `<hr>`;
     case "code": return `<pre class="zotion-code"${block.language ? ` data-language="${escapeHtml(block.language)}"` : ""}><code>${escapeHtml(block.text)}</code></pre>`;
     case "toc": return "";
-    case "toggle": return `<details class="zotion-toggle"><summary>${inlineContent(block)}</summary>${block.details ? `<div>${escapeHtml(block.details).replace(/\r?\n/g, "<br>")}</div>` : ""}</details>`;
+    case "toggle": {
+      // B1: toggle com filhos reais — cada filho vira um parágrafo dentro do <details>.
+      const childrenHtml = (block.children ?? []).map((child) => `<p>${inlineContent(child) || "&nbsp;"}</p>`).join("");
+      return `<details class="zotion-toggle"${block.collapsed ? "" : " open"}><summary>${inlineContent(block)}</summary>${childrenHtml ? `<div>${childrenHtml}</div>` : ""}</details>`;
+    }
     case "equation": {
       const result = equationHtml(block.equation ?? "");
       usedKatex.value = usedKatex.value || result.usedKatex;

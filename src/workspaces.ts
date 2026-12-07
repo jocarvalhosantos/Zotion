@@ -1,5 +1,6 @@
 import { createDefaultDatabaseView, createEmptyMeetingData, createInitialWorkspace, makeId } from "./model";
 import type { ContentBlock, Page, WorkspaceData } from "./model";
+import { migrateBlockTree } from "./blockTree";
 
 export interface Teamspace {
   id: string;
@@ -57,23 +58,35 @@ export function normalizeWorkspace(value: unknown, fallbackId = "workspace-legac
     const id = asString(item.id) || makeId("page");
     if (seenIds.has(id)) throw new Error("O backup contém páginas com identificadores repetidos.");
     seenIds.add(id);
-    const blocks: ContentBlock[] = item.blocks.map((raw) => {
-      if (!isObject(raw) || !BLOCK_TYPES.has(asString(raw.type))) throw new Error("O backup contém um tipo de bloco desconhecido.");
-      const block = { ...raw, id: asString(raw.id) || makeId("block"), text: asString(raw.text), type: raw.type } as ContentBlock;
-      if (block.type === "meeting") {
-        const meeting = isObject(raw.meeting) ? raw.meeting : {};
-        block.meeting = {
-          ...createEmptyMeetingData(),
-          agenda: asString(meeting.agenda), participants: asString(meeting.participants),
-          transcript: asString(meeting.transcript), summary: asString(meeting.summary),
-          actionItems: (Array.isArray(meeting.actionItems) ? meeting.actionItems : []).map((action) => {
-            if (!isObject(action)) throw new Error("Um item de ação da reunião está incompleto.");
-            return { id: asString(action.id) || makeId("action"), text: asString(action.text), owner: asString(action.owner), done: Boolean(action.done) };
-          }),
-        };
-      }
-      return block;
-    });
+    // B1: blocos podem ter `children` — parse recursivo. Filhos inválidos são
+    // descartados (a página não quebra inteira); no topo mantém-se o throw.
+    const parseBlocks = (rawBlocks: unknown, topLevel: boolean): ContentBlock[] => {
+      if (!Array.isArray(rawBlocks)) return [];
+      return rawBlocks.flatMap((raw) => {
+        if (!isObject(raw) || !BLOCK_TYPES.has(asString(raw.type))) {
+          if (topLevel) throw new Error("O backup contém um tipo de bloco desconhecido.");
+          return [];
+        }
+        const block = { ...raw, id: asString(raw.id) || makeId("block"), text: asString(raw.text), type: raw.type } as ContentBlock;
+        if (block.type === "meeting") {
+          const meeting = isObject(raw.meeting) ? raw.meeting : {};
+          block.meeting = {
+            ...createEmptyMeetingData(),
+            agenda: asString(meeting.agenda), participants: asString(meeting.participants),
+            transcript: asString(meeting.transcript), summary: asString(meeting.summary),
+            actionItems: (Array.isArray(meeting.actionItems) ? meeting.actionItems : []).map((action) => {
+              if (!isObject(action)) throw new Error("Um item de ação da reunião está incompleto.");
+              return { id: asString(action.id) || makeId("action"), text: asString(action.text), owner: asString(action.owner), done: Boolean(action.done) };
+            }),
+          };
+        }
+        const children = parseBlocks(raw.children, false);
+        if (children.length) block.children = children;
+        else delete block.children;
+        return [block];
+      });
+    };
+    const blocks = migrateBlockTree(parseBlocks(item.blocks, true));
     return {
       ...item,
       id,

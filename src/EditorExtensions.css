@@ -59,8 +59,10 @@
 .editor-extension-block .editor-extension-title { padding: 2px 0; border: 0; background: transparent; color: var(--text); font-size: 14px; font-weight: 500; }
 .editor-extension-block :is(input, textarea)::placeholder { color: var(--muted); }
 .editor-extension-block .editor-extension-title:focus { outline: none; }
-.editor-extension-add, .editor-extension-secondary, .editor-upload-label, .editor-extension-danger { display: inline-flex; align-items: center; gap: 5px; min-height: 27px; padding: 4px 6px; border-radius: 4px; color: var(--muted); font-size: 10px; text-align: left; }
+.editor-extension-add, .editor-extension-secondary, .editor-upload-label, .editor-extension-danger, .editor-toggle-add-child { display: inline-flex; align-items: center; gap: 5px; min-height: 27px; padding: 4px 6px; border-radius: 4px; color: var(--muted); font-size: 10px; text-align: left; }
 .editor-extension-add { margin-top: 4px; }
+.editor-toggle-add-child { margin-top: 2px; }
+.editor-toggle-add-child:hover { color: var(--text); background: var(--hover); }
 .editor-extension-add:hover, .editor-extension-secondary:hover, .editor-upload-label:hover, .editor-extension-danger:hover { color: var(--text); background: var(--hover); }
 .editor-extension-danger, .editor-extension-danger:hover { color: var(--red); }
 .editor-extension-note { margin: 7px 0; color: var(--muted); font-size: 11px; }

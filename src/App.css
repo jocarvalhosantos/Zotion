@@ -150,6 +150,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .block-row.is-block-group-end { margin-bottom: 6px; border-bottom-left-radius: 6px; border-bottom-right-radius: 6px; }
 .block-row.is-block-selected, .block-row.is-block-selected:hover { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
 .block-gutter { position: relative; display: flex; flex: 0 0 27px; justify-content: flex-start; min-height: 26px; padding-top: 3px; }
+/* B1: subárvore de filhos aninhados (indentação) e alça inativa para blocos filhos. */
+.block-children { margin-left: 26px; border-left: 1px solid var(--border); }
+.block-children.is-collapsed { display: none; }
+.block-handle-spacer { display: grid; width: 20px; height: 21px; place-items: center; color: var(--faint); opacity: .45; pointer-events: none; user-select: none; }
 .block-handle { display: grid; width: 20px; height: 21px; place-items: center; padding: 0; color: var(--faint); border-radius: 4px; opacity: 0; cursor: grab; touch-action: none; }
 /* A1: em telas de toque não existe hover — a alça fica visível o tempo todo. */
 @media (pointer: coarse) { .block-handle { opacity: .8; width: 28px; height: 26px; } }

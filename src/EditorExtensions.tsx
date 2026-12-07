@@ -69,18 +69,22 @@ function insertOnShortcut(event: KeyboardEvent<HTMLElement>, onInsertAfter: () =
   }
 }
 
-export function ToggleBlock({ block, onChange, onInsertAfter }: ExtensionBlockProps) {
-  const [expanded, setExpanded] = useState(true);
+export function ToggleBlock({ block, onChange, onInsertAfter, onAddChild }: ExtensionBlockProps & { onAddChild?: () => void }) {
+  // B1: o toggle agora contém blocos reais (children); o estado colapsado é
+  // persistido no bloco para o render recursivo do editor esconder a subárvore.
+  const expanded = !block.collapsed;
   const bodyId = useId();
   return (
     <div className="editor-extension-block editor-toggle" onKeyDown={(event) => insertOnShortcut(event, onInsertAfter)}>
       <div className="editor-toggle-heading">
-        <button className="editor-toggle-trigger" type="button" aria-label={expanded ? "Recolher detalhes" : "Expandir detalhes"} aria-expanded={expanded} aria-controls={bodyId} onClick={() => setExpanded(!expanded)}>{expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}</button>
+        <button className="editor-toggle-trigger" type="button" aria-label={expanded ? "Recolher conteúdo" : "Expandir conteúdo"} aria-expanded={expanded} aria-controls={bodyId} onClick={() => onChange({ collapsed: !expanded })}>{expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}</button>
         <input className="editor-extension-title" data-block-id={block.id} aria-label="Título da lista recolhível" value={block.text} placeholder="Título da lista recolhível" onChange={(event) => onChange({ text: event.target.value })} />
       </div>
       {expanded && (
         <div className="editor-toggle-content" id={bodyId}>
-          <textarea className="editor-toggle-body" aria-label="Detalhes da lista recolhível" value={block.details ?? ""} rows={Math.max(2, (block.details ?? "").split("\n").length)} placeholder="Escreva os detalhes que serão exibidos ao expandir..." onChange={(event) => onChange({ details: event.target.value })} />
+          {!block.children?.length && onAddChild && (
+            <button className="editor-toggle-add-child" type="button" onClick={onAddChild}><Plus size={12} /> Adicionar conteúdo dentro do toggle</button>
+          )}
           <AddBelow onInsertAfter={onInsertAfter} />
         </div>
       )}

@@ -3,6 +3,7 @@ import type { ChangeEvent, ReactElement } from "react";
 import { Archive, ArrowDownToLine, Check, ChevronDown, ChevronRight, Command, Copy, Database, FilePlus2, FolderTree, Globe, History, Home, LayoutTemplate, Link2, LockKeyhole, Menu, MessageSquare, Mic, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings2, Star, Trash2, UnlockKeyhole, Upload, X } from "lucide-react";
 import { BlockEditor } from "./BlockEditor";
 import { DatabaseView } from "./DatabaseView";
+import { flattenBlocks } from "./blockTree";
 import { ACCENT_OPTIONS, createEmptyMeetingData, createInitialWorkspace, DEFAULT_ACCENT_ID, formatUpdatedAt, makeId } from "./model";
 import type { CSSProperties } from "react";
 import type { Page } from "./model";
@@ -51,7 +52,8 @@ function pageAncestors(page: Page, pages: Page[]): Page[] {
 
 function getPageContent(page: Page): string {
   return [
-    ...page.blocks.flatMap((block) => [block.text, block.details ?? "", block.caption ?? "", block.url ?? "",
+    // B1: busca também o texto de blocos aninhados (ordem de leitura).
+    ...flattenBlocks(page.blocks).flatMap((block) => [block.text, block.details ?? "", block.caption ?? "", block.url ?? "",
       block.meeting?.agenda ?? "", block.meeting?.participants ?? "", block.meeting?.transcript ?? "", block.meeting?.summary ?? "",
       ...(block.meeting?.actionItems ?? []).flatMap((item) => [item.text, item.owner])]),
     ...(page.rows ?? []).flatMap((row) => [row.title, row.status, row.priority, row.assignee, row.category,

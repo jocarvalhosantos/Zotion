@@ -37,7 +37,11 @@ function blockToMarkdown(block: ContentBlock, number: number): string {
     case "toc": return "";
     case "code": return block.language && block.language !== "plaintext" ? `\`\`\`${block.language}\n${block.text}\n\`\`\`` : fencedCode(block.text);
     case "divider": return "---";
-    case "toggle": return `**${inline(block.text || "Detalhes")}**${block.details ? `\n\n${quote(block.details)}` : ""}`;
+    case "toggle": {
+      // B1: toggle com filhos reais — cada filho vira uma linha citada abaixo do título.
+      const childLines = (block.children ?? []).map((child) => `> ${inline(child.text).replace(/\n/g, "\n> ")}`).filter((line) => line !== "> ");
+      return `**${inline(block.text || "Detalhes")}**${childLines.length ? `\n\n${childLines.join("\n")}` : ""}`;
+    }
     case "equation": return block.equation?.trim() ? `$$\n${block.equation}\n$$` : "";
     case "embed": return block.url?.trim() ? `[${inline(block.text || block.url)}](${destination(block.url.trim())})` : inline(block.text);
     case "table": {
